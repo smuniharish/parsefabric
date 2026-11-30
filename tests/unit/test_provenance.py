@@ -197,3 +197,25 @@ async def test_best_effort_continuing_batch_keeps_the_issue(
 async def test_engine_without_a_recorder_parses_normally() -> None:
     result = await ParseEngine().parse(ParseRequest(parser=_Parser(), source="ok"))
     assert result.events
+
+
+async def test_cancelled_parse_does_not_start_recording() -> None:
+    started = asyncio.Event()
+
+    class WaitingParser(_Parser):
+        @override
+        async def parse(
+            self, source: object, *, context: ParseContext | None = None
+        ) -> ParseResult:
+            started.set()
+            await asyncio.Event().wait()
+            return ParseResult()
+
+    recorder = _Recorder()
+    engine = ParseEngine(provenance=recorder)
+    task = asyncio.create_task(engine.parse(ParseRequest(parser=WaitingParser(), source="slow")))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert recorder.records == []

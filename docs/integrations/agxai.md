@@ -81,7 +81,7 @@ as `await runtime.close()` does here.
 
 ## What the recorder writes
 
-For every parse, into one agxai run:
+For every parse record, into one agxai run:
 
 | agxai record | Contents |
 | --- | --- |
@@ -104,7 +104,25 @@ left out unless you opt in.
 When a parse runs inside an agxai run that is current in the calling
 context, for example inside a LangGraph node of a graph instrumented with
 `runtime.instrument(...)`, the records join that run. Otherwise each parse
-gets its own run, finished as completed or, when the parse failed, as failed.
+record starts its own run. It is finished as failed if parsing fails or
+recording raises, and as cancelled if recording is cancelled. When both
+parsing and recording fail, both exceptions are retained. Ordinary recording
+and finalization failures are retained together in an exception group; asyncio
+cancellation propagates with other failures linked as causes. The recorder
+waits for its owned run to finish even if cancellation is requested again.
+An application-owned current run is never finished by the recorder. If a
+recording exception group contains both cancellation and an ordinary
+failure, the run is marked failed. A cancelled recording after a failed
+parse is marked cancelled, with the parse failure retained.
+
+The engine records after parsing, so a parse cancelled before it produces an
+outcome does not start a recorder-owned run. If agxai cannot return a run
+handle from `start_run`, the recorder cannot finish that run. A `finish_run`
+failure is surfaced under the provenance policy; agxai may already have
+updated the in-memory status before a store or provider fails, and persistence
+then depends on the configured downstream components. A cancellation that
+arrives after finalization starts is propagated after that attempt finishes;
+it cannot change the status already selected for the run.
 
 You can also make a run current yourself, to group a batch of parses:
 
@@ -185,7 +203,8 @@ Two failure policies apply, one on each side of the boundary:
 
 - agxai's `failure_mode` decides whether a failing store, provider or plugin
   raises out of the recorder. Under `FAIL_OPEN`, agxai logs the failure and
-  keeps it in `runtime.errors` instead.
+  keeps it in `runtime.errors` instead; the run may be completed because
+  agxai did not raise the downstream failure.
 - ParseFabric's `strict_provenance` decides what a raising recorder does to
   the parse: log it (the default) or raise `ProvenanceError`. See
   [best effort or strict](../guide/provenance.md#best-effort-or-strict).

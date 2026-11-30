@@ -5,8 +5,9 @@ which source**. Lifecycle events ([observability](observability.md)) tell
 operators what the engine is doing right now; provenance records tell you,
 later, where a result came from.
 
-ParseFabric defines only the boundary: after every parse the engine builds one
-`ProvenanceRecord` and hands it to the `ProvenanceRecorder` you configure.
+ParseFabric defines only the boundary: after a parse succeeds or fails, the
+engine builds one `ProvenanceRecord` and hands it to the `ProvenanceRecorder`
+you configure. A cancelled parse produces no record.
 Where records go, how they are stored and how they are exported is up to the
 recorder. ParseFabric ships one adapter, for
 [agxai](../integrations/agxai.md), and you can write your own in a few lines
@@ -21,8 +22,9 @@ recorder. ParseFabric ships one adapter, for
 ## Record provenance
 
 Pass a recorder to the engine. Every parse, including each input of
-`parse_stream` and `parse_batch`, produces exactly one record, whether it
-succeeded or failed:
+`parse_stream` and `parse_batch`, produces exactly one record when it
+succeeds or raises an ordinary exception. Cancellation during parsing
+propagates without producing a record:
 
 ```python
 import asyncio
@@ -143,8 +145,10 @@ if __name__ == "__main__":
 ProvenanceError - ConnectionError
 ```
 
-When the parse itself failed, the parse error is what you get; a recorder
-failure for that parse is only logged, so it never hides the original error.
+When a parse error is already propagating, it remains the error you get; a
+recorder failure is logged. With `continue_on_error=True`, a parse failure
+would instead become a `ParseIssue`, so strict provenance still raises if
+recording it fails.
 
 ## Turn provenance off
 
@@ -154,10 +158,10 @@ engine without `provenance=`.
 
 ## Recorder lifecycle
 
-The engine awaits `record` after every parse, so a slow destination slows
-parsing down. Buffer or batch in the recorder and deliver in `flush`. The
-engine never calls `flush` or `close`; the application that built the
-recorder calls them, for example at shutdown.
+The engine awaits `record` after each completed or failed parse, so a slow
+destination slows parsing down. Buffer or batch in the recorder and deliver
+in `flush`. The engine never calls `flush` or `close`; the application that
+built the recorder calls them, for example at shutdown.
 
 ## Provenance with agxai
 

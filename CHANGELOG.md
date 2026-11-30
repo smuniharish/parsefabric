@@ -14,6 +14,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   during batched summary review, separate claims from audit records during
   critique, and identify repeated evidence in repair feedback.
 
+### Fixed
+
+- Finish recorder-owned agxai runs according to recording failures and
+  cancellation, retaining related parse and finalization errors.
+
 ## [2.0.0]
 
 ParseFabric 2.0 gives every engine operation one request object, runs every
