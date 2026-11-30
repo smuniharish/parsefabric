@@ -33,7 +33,7 @@ LANGCHAIN: dict[str, tuple[tuple[int, ...], tuple[int, ...] | None]] = {
     "langchain-core": ((1, 8, 5), (2,)),
 }
 AGXAI: dict[str, tuple[tuple[int, ...], tuple[int, ...] | None]] = {
-    "agxai": ((1, 0, 3), (2,)),
+    "agxai": ((2, 0, 0), (3,)),
 }
 OPTIONAL = ("langgraph", "opentelemetry-sdk")
 LOG = (

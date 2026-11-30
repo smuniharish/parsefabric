@@ -12,14 +12,14 @@ resolution-markers = [
 
 [[package]]
 name = "agxai"
-version = "1.0.3"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cf/da/7037e90fd1f5020f27020aef79389eb86ea25f8706c0812e66855372d0f2/agxai-1.0.3.tar.gz", hash = "sha256:790068d06ee89a899302db1992c60f52a2b105b78f2e1e54a7d53b08a1a11de5", size = 70973, upload-time = "2026-11-18T07:13:50.983Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2f/90/af756d66b345dabccefea2a9cfe99e066f3d76102e6befed91982852bb65/agxai-2.0.0.tar.gz", hash = "sha256:8a25f60dbb6473344c960da95fe2ede03a676939d392451a882034c9f45a4c4f", size = 88742, upload-time = "2026-11-30T16:39:16.485Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b1/c7/6fa313421ba9ebc27fb81f5ed0c432bc96258a584ca13331ec682559de24/agxai-1.0.3-py3-none-any.whl", hash = "sha256:cf4367ac7e1bbe0a1ba3b23c2839d9bd74cac3f4ad669d558e1176c608a759bb", size = 77613, upload-time = "2026-11-18T07:13:49.546Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/8f/1bd0a5fbd0bd0c3d8171cb78c6c3c9a2e04ef6bf95cf461d7a38f83023f8/agxai-2.0.0-py3-none-any.whl", hash = "sha256:140962e4a0ed461e6de784f7b25e249bab47d08a7e859cee589f5a2968caa92d", size = 94546, upload-time = "2026-11-30T16:39:15.415Z" },
 ]
 
 [[package]]
@@ -1650,7 +1650,7 @@ types = [
 
 [package.metadata]
 requires-dist = [
-    { name = "agxai", marker = "extra == 'agxai'", specifier = ">=1.0.3,<2" },
+    { name = "agxai", marker = "extra == 'agxai'", specifier = ">=2.0.0,<3" },
     { name = "jc", specifier = ">=1.26.3,<2" },
     { name = "langchain-core", marker = "extra == 'langchain'", specifier = ">=1.8.5,<2" },
     { name = "opentelemetry-api", specifier = ">=1.45.2,<2" },
@@ -1666,7 +1666,7 @@ provides-extras = ["agxai", "langchain", "all"]
 [package.metadata.requires-dev]
 celery = [{ name = "celery", extras = ["redis"], specifier = ">=5.7.0,<6" }]
 dev = [
-    { name = "agxai", specifier = ">=1.0.3,<2" },
+    { name = "agxai", specifier = ">=2.0.0,<3" },
     { name = "hypothesis", specifier = ">=6.170.26" },
     { name = "opentelemetry-sdk", specifier = ">=1.45.2,<2" },
     { name = "pyrefly", specifier = ">=1.5.0" },
@@ -1693,7 +1693,7 @@ examples = [
 ]
 lint = [{ name = "ruff", specifier = ">=0.17.6" }]
 test = [
-    { name = "agxai", specifier = ">=1.0.3,<2" },
+    { name = "agxai", specifier = ">=2.0.0,<3" },
     { name = "hypothesis", specifier = ">=6.170.26" },
     { name = "opentelemetry-sdk", specifier = ">=1.45.2,<2" },
     { name = "pytest", specifier = ">=9.2.0" },

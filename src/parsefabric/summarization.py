@@ -36,7 +36,7 @@ from parsefabric.errors import SummaryValidationError
 from parsefabric.llm import ChatMessage, LanguageModel
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from parsefabric.models import ParseResult
 
@@ -99,13 +99,19 @@ _DRAFT = (
     "Use context_ids for supporting relationships without counting those records "
     "as occurrences of the primary finding. Context references may be reused "
     "across claims. For a claim about a later failure after restoration, cite "
-    "the failure as primary evidence and restoration as context, or describe "
-    "the grouped failure neutrally and leave chronology to the timeline. "
+    "the grouped failure once as primary evidence with restoration as context, "
+    "or use the restoration as primary evidence and the failure as context. "
+    "Do not describe every occurrence as later when some preceded restoration. "
+    "You may instead describe the grouped failure neutrally and leave chronology "
+    "to the timeline. If the task requests recovery uncertainty, a recovery or "
+    "completion record alone can support a statement that it does not establish "
+    "lasting health; such a statement need not repeat the failure evidence. "
     "Return an empty claims list if this batch has no task-relevant findings "
     "and contains no errors/warnings; do not add irrelevant batch commentary. "
     "source_scope describes the whole supplied input, while facts may be only "
-    "one subset. Its severity inventory prevents false source-wide absence "
-    "claims; it is not citable evidence for new claims or occurrence totals. "
+    "one subset. In a partial review, section_scope counts only the facts in "
+    "this subset. The whole-input severity inventory prevents false source-wide "
+    "absence claims; it is not citable evidence for new claims or occurrence totals. "
     "Describe positive supplied records and what those cited records do not "
     "establish. Never infer that the source has no errors, warnings, problems "
     "or recovery from their absence in this subset. Do not report the subset's "
@@ -140,18 +146,29 @@ _CRITIC = (
     "qualitative claim text: those are deliberately forbidden there. Assess "
     "metadata in rendered_candidate instead. Unknown timestamp metadata does "
     "not establish that the original record was untimestamped. "
-    "Unselected non-fence facts are included as source records by the renderer; "
-    "check their actual recorded values before reporting metadata as omitted. "
+    "Use rendered_claims to assess the model-written claims and their focus. "
+    "rendered_candidate also includes unselected non-fence facts as source "
+    "records for audit; those records cannot be removed by editing claims. "
+    "A source record does not require a model-written claim unless it is "
+    "relevant to the task. Its presence alone does not make it task-relevant. "
+    "Do not reject a candidate because these extra records make it longer or "
+    "appear to bury the findings. Check their recorded values before reporting "
+    "metadata as omitted. Non-citable fence delimiters are excluded from "
+    "the review facts and both renderings. "
     "Compound claims show supporting-record counts, not event-occurrence counts. "
     "context_ids provide support without adding to the primary occurrence total; "
     "their reuse is intentional, not duplicate counting. "
     "Use source_scope to distinguish the whole supplied input from this subset. "
+    "For a partial review, section_scope counts only the citable section facts, and "
+    "rendered_candidate excludes the whole-input inventory added to the final report. "
+    "Assess section coverage only against section_scope and facts. Whole-input "
+    "severity counts do not imply that those findings occur in this section. "
     "Reject source-wide absence claims that contradict its severity inventory. "
     "Reject statements that the supplied evidence contains no problems or "
     "recovery when only a subset was reviewed. Uncertainty must describe what "
     "the specifically cited records do not establish, not missing facts in "
     "other subsets. Do not demand that one subset cover another subset's facts. "
-    "A section containing only SQL or metric records is valid even when other "
+    "A section containing only SQL, metric, or other non-error records is valid even when other "
     "sections contain the errors and warnings requested by the task. Do not "
     "demand subset-insufficiency commentary or unrelated error claims in that "
     "section. The renderer-owned whole-input severity inventory answers the "
@@ -159,7 +176,10 @@ _CRITIC = (
     "require model-written prose to duplicate it. This inventory is metadata, "
     "not primary supporting records or new citable facts. "
     "When grouped findings interleave, rendered_candidate includes a separate "
-    "source-order occurrence timeline. Assess chronology in that timeline; "
+    "source-order occurrence timeline. Assess chronology in rendered_candidate; "
+    "rendered_claims intentionally has no timeline. "
+    "Do not demand that claim text repeat chronology already shown there unless "
+    "the task specifically requests an explanation of that relationship. "
     "a grouped total is not a claim that all its occurrences preceded the next "
     "summary bullet. The timeline repeats evidence for ordering, not extra "
     "occurrences to add to totals. "
@@ -174,7 +194,10 @@ _CRITIC = (
     "evidence or approve an issue merely because the draft asserts it. "
     "Distinguish lack of proof from a positive claim: completion alone not "
     "proving lasting health does not require a later failure, but asserting "
-    "that a failure occurred after restoration must cite that failure too."
+    "that a failure occurred after restoration must cite that failure too. "
+    "Only request changes that can be made in the structured claims using "
+    "the section's facts. For a partial section without errors or warnings, "
+    "do not require a statement of their absence; the section is part of a larger report."
 )
 
 
@@ -198,6 +221,14 @@ class EvidenceSummary:
 class _SourceScope(TypedDict):
     partial: bool
     severity_occurrences: dict[str, int]
+
+
+def _severity_inventory(facts: Iterable[Fact]) -> dict[str, int]:
+    inventory: dict[str, int] = {}
+    for fact in facts:
+        severity = (fact.severity or "UNSPECIFIED").upper()
+        inventory[severity] = inventory.get(severity, 0) + fact.occurrences
+    return inventory
 
 
 def _render_report(documents: list[tuple[Claims, tuple[Fact, ...]]], scope: _SourceScope) -> str:
@@ -360,13 +391,7 @@ class EvidenceSummarizer:
             facts_for(tuple(item for group in batch for item in group))
             for batch in _chunks(list(identities.values()), self._max_aggregates)
         ]
-        severity_occurrences: dict[str, int] = {}
-        for batch in batches:
-            for fact in batch:
-                severity = (fact.severity or "UNSPECIFIED").upper()
-                severity_occurrences[severity] = (
-                    severity_occurrences.get(severity, 0) + fact.occurrences
-                )
+        severity_occurrences = _severity_inventory(fact for batch in batches for fact in batch)
         scope = _SourceScope(partial=len(batches) > 1, severity_occurrences=severity_occurrences)
         limiter = (
             asyncio.Semaphore(self._max_concurrency) if self._max_concurrency is not None else None
@@ -426,8 +451,12 @@ class EvidenceSummarizer:
             claims, issues = check_claims(draft, facts)
             if issues:
                 continue
-            candidate = _render_report([(claims, facts)], scope)
-            issues, used = await self._critique(facts, draft, scope, candidate)
+            documents = [(claims, facts)]
+            candidate = (
+                render_claims(documents) if scope["partial"] else _render_report(documents, scope)
+            )
+            review = (candidate, render_claims(documents, include_source_records=False))
+            issues, used = await self._critique(facts, draft, scope, review)
             calls += used
             if not issues:
                 return claims, calls
@@ -436,12 +465,14 @@ class EvidenceSummarizer:
         )
 
     async def _critique(
-        self, facts: tuple[Fact, ...], draft: str, scope: _SourceScope, candidate: str
+        self, facts: tuple[Fact, ...], draft: str, scope: _SourceScope, review: tuple[str, str]
     ) -> tuple[list[str], int]:
         issues: list[str] = []
         for attempt in range(1, _CRITIC_ATTEMPTS + 1):
             text = await self._call(
-                _CRITIC, self._payload(facts, draft, issues, scope, candidate=candidate)
+                _CRITIC,
+                self._payload(facts, draft, issues, scope, review=review),
+                partial_review=scope["partial"],
             )
             try:
                 return Critique.model_validate_json(text).issues, attempt
@@ -461,22 +492,37 @@ class EvidenceSummarizer:
         issues: list[str],
         scope: _SourceScope,
         *,
-        candidate: str | None = None,
+        review: tuple[str, str] | None = None,
     ) -> str:
+        review_facts = (
+            facts if review is None else tuple(fact for fact in facts if fact.event_type != "fence")
+        )
         document: dict[str, object] = {
-            "facts": [fact.to_dict() for fact in facts],
+            "facts": [fact.to_dict() for fact in review_facts],
             "draft": draft,
             "issues": issues,
             "source_scope": scope,
         }
-        if candidate is not None:
-            document["rendered_candidate"] = candidate
+        if scope["partial"]:
+            document["section_scope"] = {"severity_occurrences": _severity_inventory(review_facts)}
+        if review is not None:
+            document["rendered_candidate"], document["rendered_claims"] = review
         return json.dumps(document)
 
-    async def _call(self, instruction: str, payload: str) -> str:
+    async def _call(self, instruction: str, payload: str, *, partial_review: bool = False) -> str:
+        task = self._task
+        if partial_review:
+            task = (
+                "Review this report section against its supplied facts, not as a standalone "
+                "answer. Other sections cover the rest of the evidence. Report genuinely "
+                "task-relevant findings omitted from this section, but do not require a "
+                "model-written claim for every audit record or a statement that a severity "
+                "category is absent from it. The complete report's task is: "
+                f"{self._task}"
+            )
         messages = (
             ChatMessage("system", f"{_RULES}\n\n{instruction}"),
-            ChatMessage("user", f"Task: {self._task}\n\n<evidence>\n{payload}\n</evidence>"),
+            ChatMessage("user", f"Task: {task}\n\n<evidence>\n{payload}\n</evidence>"),
         )
         async with asyncio.timeout(self._timeout):
             reply = await self._model.complete(messages)

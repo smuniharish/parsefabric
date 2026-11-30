@@ -169,8 +169,12 @@ def check_claims(text: str, facts: tuple[Fact, ...]) -> tuple[Claims, list[str]]
             continue
         if len(context_ids) != len(claim.context_ids) or ids & context_ids:
             issues.append(f"Claim {number}: duplicate context references.")
-        if ids & used:
-            issues.append(f"Claim {number}: evidence counted in more than one claim.")
+        if repeated := ids & used:
+            issues.append(
+                f"Claim {number}: evidence counted in more than one claim: "
+                f"{', '.join(sorted(repeated))}. Merge the claims or use context_ids "
+                "for supporting evidence."
+            )
         used.update(ids)
         selected = [by_id[id_] for id_ in claim.evidence_ids]
         support = [*selected, *(by_id[id_] for id_ in claim.context_ids)]
@@ -203,16 +207,18 @@ def check_claims(text: str, facts: tuple[Fact, ...]) -> tuple[Claims, list[str]]
 
 def render_claims(
     documents: list[tuple[Claims, tuple[Fact, ...]]],
+    *,
+    include_source_records: bool = True,
 ) -> str:
     """Render checked counts and exact positions without another model call."""
     rows: list[tuple[str, int, str]] = []
     occurrences: list[tuple[str, int, int, str]] = []
     for document, facts in documents:
         by_id = {fact.id: fact for fact in facts}
-        selected_ids = {id_ for claim in document.claims for id_ in claim.evidence_ids}
-        complete = [
-            *document.claims,
-            *(
+        complete = list(document.claims)
+        if include_source_records:
+            selected_ids = {id_ for claim in document.claims for id_ in claim.evidence_ids}
+            complete.extend(
                 Claim(
                     text="Source record.",
                     evidence_ids=[fact.id],
@@ -220,8 +226,7 @@ def render_claims(
                 )
                 for fact in facts
                 if fact.id not in selected_ids and fact.event_type != "fence"
-            ),
-        ]
+            )
         for claim in complete:
             selected = [by_id[id_] for id_ in claim.evidence_ids]
             context = [by_id[id_] for id_ in claim.context_ids]
@@ -303,7 +308,8 @@ def render_claims(
             interleaved = True
         visited.add(owner)
         previous = owner
-    if interleaved:
+    # A claims-only view omits records and cannot be a complete timeline.
+    if interleaved and include_source_records:
         text += "\n\n### Source-order occurrence timeline\n"
         text += "\n".join(row for _, _, _, row in ordered)
     return text

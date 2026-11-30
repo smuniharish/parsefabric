@@ -1,9 +1,11 @@
 """Validate user-owned semantic parsing without a provider or network."""
 
+from __future__ import annotations
+
 import json
 import sys
 from contextlib import nullcontext
-from typing import Any
+from typing import TYPE_CHECKING, Any, override
 
 import pytest
 import semantic_llm
@@ -13,6 +15,11 @@ from parsefabric.engine import ParseEngine
 from parsefabric.errors import ParseError, SummaryValidationError
 from parsefabric.serialization import dumps_result, loads_result
 from tests.support.summary_model import PromptLog, ScriptedModel, SummaryModel
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from parsefabric.llm import ChatMessage
 
 
 def test_semantic_example_without_credentials_exits_cleanly(
@@ -144,6 +151,29 @@ async def test_semantic_events_are_retained_without_reinvoking_the_model() -> No
     assert restored == result.events
     assert model.i == 3
     assert loads_result(dumps_result(result)) == result
+
+
+async def test_semantic_example_can_repair_multiple_invalid_drafts() -> None:
+    class DelayedRepair(SummaryModel):
+        def __init__(self) -> None:
+            super().__init__()
+            self.drafts = 0
+
+        @override
+        async def complete(self, messages: Sequence[ChatMessage]) -> str:
+            reply = await super().complete(messages)
+            if "Draft structured claims" in messages[0].content:
+                self.drafts += 1
+                if self.drafts <= 3:
+                    document = json.loads(reply)
+                    document["claims"].append(document["claims"][0])
+                    return json.dumps(document)
+            return reply
+
+    model = DelayedRepair()
+    result = await semantic_llm.IncidentSemanticParser(model).parse("operator note")
+    assert len(result.events) == 1
+    assert model.drafts == 4
 
 
 @pytest.mark.parametrize("summarize", [False, True])

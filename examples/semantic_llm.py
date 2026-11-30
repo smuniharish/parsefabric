@@ -81,6 +81,7 @@ class IncidentSemanticParser(SemanticParser):
             task="Interpret the observed incident, recorded metrics, reported "
             "recovery and uncertainty. Correct the untrusted initial draft "
             "against the supplied source records. Do not infer SQL execution.",
+            max_revisions=4,
         )
 
     async def parse(self, source: object, *, context: ParseContext | None = None) -> ParseResult:
