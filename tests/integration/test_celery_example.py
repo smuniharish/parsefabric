@@ -1,10 +1,12 @@
 import asyncio
 import json
 import threading
+from typing import override
 
 import pytest
 from celery.exceptions import TimeoutError as CeleryTimeoutError
 
+from examples.integrations import celery_backend
 from examples.integrations.celery_backend import (
     APPLICATION_LOG_PARSER,
     EXPECTED_MIXED_EVENT_TYPES,
@@ -18,15 +20,30 @@ from examples.integrations.celery_backend import (
     _validated_job,
     _validated_minimum_rate,
     celery_app,
+    job_for,
     main,
-    parse_application_log,
     parse_job,
-    parse_mixed_content,
 )
-from examples.integrations.mixed_job import MIXED_SOURCE
+from examples.integrations.mixed_job import MIXED_SOURCE, mixed_parser
+from examples.integrations.sync_bridge import run_sync
+from parsefabric import ParseEngine, ParseRequest, ParseResult
+from parsefabric.builtins import ApplicationLogParser, JSONParser
 from parsefabric.models import ParseContext
 from parsefabric.observability import LifecycleEvent, ObservabilitySink
 from parsefabric.serialization import dumps_result, loads_result
+
+
+def _local(parser_name: str, source: str, context: ParseContext | None = None) -> ParseResult:
+    parser = ApplicationLogParser() if parser_name == "application-log" else mixed_parser()
+    return run_sync(
+        ParseEngine().parse(ParseRequest(parser=parser, source=source, context=context))
+    )
+
+
+def _request(
+    source: object = "database timeout", context: ParseContext | None = None
+) -> ParseRequest:
+    return ParseRequest(parser=ApplicationLogParser(), source=source, context=context)
 
 
 def test_remote_throughput_gate_accepts_and_rejects_thresholds() -> None:
@@ -54,6 +71,7 @@ class RecordingSink(ObservabilitySink):
     def __init__(self) -> None:
         self.events: list[LifecycleEvent] = []
 
+    @override
     async def emit(self, event: LifecycleEvent) -> None:
         self.events.append(event)
 
@@ -80,6 +98,32 @@ def test_worker_job_round_trip_preserves_context() -> None:
     assert result.events[0].evidence.start_offset == 100
 
 
+def test_job_for_describes_the_request_as_json() -> None:
+    context = ParseContext(source_id="a.log", correlation_id="c", partition_id="p", source_offset=4)
+    job = job_for(_request(context=context))
+    assert json.loads(json.dumps(job)) == {
+        "schema_version": "1",
+        "parser_name": "application-log",
+        "parser_version": "1",
+        "source": "database timeout",
+        "context": {
+            "source_id": "a.log",
+            "correlation_id": "c",
+            "partition_id": "p",
+            "source_offset": 4,
+        },
+    }
+    assert job_for(_request())["context"] == {}
+    assert _validated_job(job) == ("database timeout", context)
+
+
+def test_job_for_rejects_parsers_the_workers_do_not_hold() -> None:
+    with pytest.raises(ValueError, match="parser version"):
+        job_for(ParseRequest(parser=JSONParser(), source="{}"))
+    with pytest.raises(ValueError, match="source"):
+        job_for(_request(source=b"database timeout"))
+
+
 def test_worker_mixed_job_round_trip_preserves_results_and_evidence() -> None:
     context = ParseContext(
         source_id="mixed.txt",
@@ -87,23 +131,9 @@ def test_worker_mixed_job_round_trip_preserves_results_and_evidence() -> None:
         partition_id="p-mixed",
         source_offset=19,
     )
-    result = loads_result(
-        parse_job(
-            {
-                "schema_version": "1",
-                "parser_name": MIXED_CONTENT_PARSER[0],
-                "parser_version": MIXED_CONTENT_PARSER[1],
-                "source": MIXED_SOURCE,
-                "context": {
-                    "source_id": context.source_id,
-                    "correlation_id": context.correlation_id,
-                    "partition_id": context.partition_id,
-                    "source_offset": context.source_offset,
-                },
-            }
-        )
-    )
-    expected = parse_mixed_content(MIXED_SOURCE, context)
+    request = ParseRequest(parser=mixed_parser(), source=MIXED_SOURCE, context=context)
+    result = loads_result(parse_job(job_for(request)))
+    expected = _local("mixed-content", MIXED_SOURCE, context)
     assert result == expected
     assert [event.evidence for event in result.events] == [
         event.evidence for event in expected.events
@@ -112,41 +142,43 @@ def test_worker_mixed_job_round_trip_preserves_results_and_evidence() -> None:
         "result_matches_local": True,
         "evidence_matches_local": True,
         "event_count": 8,
-        "event_types": {
-            "code": 1,
-            "error": 1,
-            "fence": 2,
-            "json_record": 1,
-            "metric": 1,
-            "other": 1,
-            "timeout": 1,
-        },
+        "event_types": EXPECTED_MIXED_EVENT_TYPES,
         "provenance": {
-            "parser_names": {
-                "application-log": 2,
-                "json": 1,
-                "metrics": 1,
-                "mixed-content": 4,
-            },
-            "pattern_names": {
-                "code_fence": 3,
-                "error": 1,
-                "json-line": 1,
-                "metric": 1,
-                "other": 1,
-                "timeout": 1,
-            },
+            "parser_names": EXPECTED_MIXED_PARSER_PROVENANCE,
+            "pattern_names": EXPECTED_MIXED_PATTERN_PROVENANCE,
         },
     }
     assert MIXED_SOURCE not in json.dumps(_mixed_result_summary(result))
 
 
 def test_live_verifier_expectations_match_current_mixed_fixture() -> None:
-    summary = _mixed_result_summary(parse_mixed_content(MIXED_SOURCE))
+    summary = _mixed_result_summary(_local("mixed-content", MIXED_SOURCE))
     assert summary["event_types"] == EXPECTED_MIXED_EVENT_TYPES
     assert summary["event_count"] == sum(EXPECTED_MIXED_EVENT_TYPES.values())
     assert summary["provenance"]["parser_names"] == EXPECTED_MIXED_PARSER_PROVENANCE
     assert summary["provenance"]["pattern_names"] == EXPECTED_MIXED_PATTERN_PROVENANCE
+
+
+def test_worker_registry_holds_every_allowlisted_parser() -> None:
+    registry = run_sync(celery_backend.worker_registry())
+    assert run_sync(celery_backend.worker_registry()) is registry
+    assert run_sync(registry.names()) == ("application-log", "mixed-content")
+
+
+def test_worker_rejects_a_registered_parser_of_another_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class OtherVersion(ApplicationLogParser):
+        @property
+        @override
+        def version(self) -> str:
+            return "0"
+
+    registry = celery_backend.InMemoryParserRegistry()
+    run_sync(registry.register(OtherVersion()))
+    monkeypatch.setattr(celery_backend, "_worker_registry", registry)
+    with pytest.raises(ValueError, match="parser version"):
+        parse_job(job_for(_request()))
 
 
 @pytest.mark.parametrize(
@@ -194,62 +226,65 @@ def test_worker_rejects_unallowlisted_parser_identities(
         )
 
 
-async def test_backend_rejects_unsupported_code_before_submitting() -> None:
-    class CallableSpoof:
-        def __call__(self, source: str) -> None:
-            pass
+async def test_backend_rejects_invalid_requests_before_submitting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def submit(**kwargs: object) -> None:
+        raise AssertionError("invalid requests must not be submitted")
 
-        def __eq__(self, other: object) -> bool:
-            return True
-
+    monkeypatch.setattr(parse_job, "apply_async", submit)
     async with CeleryExecutionBackend() as backend:
-        with pytest.raises(ValueError, match="only parse_application_log"):
-            await backend.run(len, "text")
-        with pytest.raises(ValueError, match="only parse_application_log"):
-            await backend.run(CallableSpoof(), "text")
         with pytest.raises(ValueError, match="source"):
-            await backend.run(parse_application_log, object())
-        with pytest.raises(TypeError, match="ParseContext"):
-            await backend.run(parse_application_log, "text", "not context")
+            await backend.execute(_request(source=object()))
+        with pytest.raises(ValueError, match="parser version"):
+            await backend.execute(ParseRequest(parser=JSONParser(), source="{}"))
+    assert backend.closed
     with pytest.raises(RuntimeError, match="shut down"):
-        await backend.run(parse_application_log, "text", ParseContext())
+        await backend.execute(_request())
 
 
 def test_celery_accepts_only_json_serialization() -> None:
-    from examples.integrations.celery_backend import celery_app
-
     assert celery_app.conf.task_serializer == "json"
     assert celery_app.conf.result_serializer == "json"
     assert celery_app.conf.accept_content == ["json"]
     assert celery_app.conf.result_accept_content == ["json"]
 
 
-async def test_backend_transports_versioned_result(
+async def test_engine_parses_on_the_worker_through_the_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    context = ParseContext(source_id="remote.log", correlation_id="c-1")
+
     class FakeResult:
         id = "example-task"
 
         def get(self, **kwargs: object) -> str:
             assert kwargs["propagate"] is True
-            return dumps_result(parse_application_log("database timeout"))
+            return parse_job(submitted[0])
+
+    submitted: list[dict[str, object]] = []
 
     def submit(**kwargs: object) -> FakeResult:
         job = kwargs["kwargs"]
         assert isinstance(job, dict)
         envelope = job["job"]
         assert isinstance(envelope, dict)
-        assert envelope["parser_name"] == APPLICATION_LOG_PARSER[0]
-        assert envelope["parser_version"] == APPLICATION_LOG_PARSER[1]
-        assert _validated_job(envelope)[0] == "database timeout"
+        assert (envelope["parser_name"], envelope["parser_version"]) == APPLICATION_LOG_PARSER
         assert kwargs["retry"] is False
+        submitted.append(envelope)
         return FakeResult()
 
     monkeypatch.setattr(parse_job, "apply_async", submit)
     monkeypatch.setattr(celery_app, "AsyncResult", lambda task_id: FakeResult())
     async with CeleryExecutionBackend() as backend:
-        result = await backend.run(parse_application_log, "database timeout")
-    assert result == parse_application_log("database timeout")
+        result = await ParseEngine(backend=backend).parse(_request(context=context))
+    assert result == _local("application-log", "database timeout", context)
+    assert submitted[0]["context"] == {
+        "source_id": "remote.log",
+        "correlation_id": "c-1",
+        "partition_id": None,
+        "source_offset": None,
+    }
 
 
 async def test_backend_waits_with_result_created_in_waiting_thread(
@@ -270,7 +305,7 @@ async def test_backend_waits_with_result_created_in_waiting_thread(
         def get(self, **kwargs: object) -> str:
             assert self.thread == threading.get_ident() != main_thread
             assert kwargs["timeout"] == 2
-            return dumps_result(parse_application_log("database timeout"))
+            return dumps_result(_local("application-log", "database timeout"))
 
     def make_result(task_id: str) -> WaitingResult:
         assert task_id == "example-task"
@@ -279,38 +314,36 @@ async def test_backend_waits_with_result_created_in_waiting_thread(
     monkeypatch.setattr(parse_job, "apply_async", lambda **kwargs: SubmittedResult())
     monkeypatch.setattr(celery_app, "AsyncResult", make_result)
     async with CeleryExecutionBackend(timeout=2) as backend:
-        result = await backend.run(parse_application_log, "database timeout")
-    assert result == parse_application_log("database timeout")
+        result = await backend.execute(_request())
+    assert result == _local("application-log", "database timeout")
 
 
 async def test_backend_transports_allowlisted_mixed_job(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     context = ParseContext(source_id="mixed.txt", source_offset=5)
+    request = ParseRequest(parser=mixed_parser(), source=MIXED_SOURCE, context=context)
 
     class FakeResult:
         id = "example-task"
 
         def get(self, **kwargs: object) -> str:
-            assert kwargs["propagate"] is True
-            return dumps_result(parse_mixed_content(MIXED_SOURCE, context))
+            return parse_job(job_for(request))
 
     def submit(**kwargs: object) -> FakeResult:
         job = kwargs["kwargs"]
         assert isinstance(job, dict)
         envelope = job["job"]
         assert isinstance(envelope, dict)
-        assert envelope["parser_name"] == MIXED_CONTENT_PARSER[0]
-        assert envelope["parser_version"] == MIXED_CONTENT_PARSER[1]
+        assert (envelope["parser_name"], envelope["parser_version"]) == MIXED_CONTENT_PARSER
         assert _validated_job(envelope)[0] == MIXED_SOURCE
-        assert kwargs["retry"] is False
         return FakeResult()
 
     monkeypatch.setattr(parse_job, "apply_async", submit)
     monkeypatch.setattr(celery_app, "AsyncResult", lambda task_id: FakeResult())
     async with CeleryExecutionBackend() as backend:
-        result = await backend.run(parse_mixed_content, MIXED_SOURCE, context)
-    assert result == parse_mixed_content(MIXED_SOURCE, context)
+        result = await ParseEngine(backend=backend).parse(request)
+    assert result == _local("mixed-content", MIXED_SOURCE, context)
 
 
 async def test_backend_surfaces_remote_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -329,7 +362,7 @@ async def test_backend_surfaces_remote_timeout(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(celery_app, "AsyncResult", lambda task_id: FakeResult())
     async with CeleryExecutionBackend(timeout=1) as backend:
         with pytest.raises(TimeoutError, match="may continue"):
-            await backend.run(parse_application_log, "database timeout")
+            await backend.execute(_request())
     assert revoked == [False]
 
 
@@ -346,12 +379,14 @@ async def test_backend_rejects_nonstring_worker_result(
     monkeypatch.setattr(celery_app, "AsyncResult", lambda task_id: FakeResult())
     async with CeleryExecutionBackend() as backend:
         with pytest.raises(ValueError, match="non-string"):
-            await backend.run(parse_application_log, "database timeout")
+            await backend.execute(_request())
 
 
-async def test_backend_propagates_remote_failure(
+async def test_remote_failure_becomes_an_issue_under_continue_on_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from parsefabric import BatchParseRequest, ParseInput
+
     class FakeResult:
         id = "example-task"
 
@@ -361,8 +396,18 @@ async def test_backend_propagates_remote_failure(
     monkeypatch.setattr(parse_job, "apply_async", lambda **kwargs: FakeResult())
     monkeypatch.setattr(celery_app, "AsyncResult", lambda task_id: FakeResult())
     async with CeleryExecutionBackend() as backend:
+        engine = ParseEngine(backend=backend)
         with pytest.raises(ValueError, match="worker rejected"):
-            await backend.run(parse_application_log, "database timeout")
+            await engine.parse(_request())
+        (result,) = await engine.parse_batch(
+            BatchParseRequest(
+                parser=ApplicationLogParser(),
+                inputs=[ParseInput("database timeout")],
+                continue_on_error=True,
+            )
+        )
+    assert result.events == ()
+    assert result.errors[0].error_type == "ValueError"
 
 
 async def test_backend_reports_submission_failure(
@@ -373,12 +418,13 @@ async def test_backend_reports_submission_failure(
 
     monkeypatch.setattr(parse_job, "apply_async", fail)
     sink = RecordingSink()
-    async with CeleryExecutionBackend(sink=sink) as backend:
+    async with CeleryExecutionBackend() as backend:
         with pytest.raises(ConnectionError, match="broker unavailable"):
-            await backend.run(parse_application_log, "database timeout")
+            await ParseEngine(backend=backend, sink=sink).parse(_request())
     assert [event.name for event in sink.events] == [
-        "ExecutionSubmitted",
-        "ExecutionFailed",
+        "ParserSelected",
+        "ParseStarted",
+        "ParseFailed",
     ]
 
 
@@ -461,7 +507,7 @@ async def test_backend_cancellation_revokes_without_terminating_running_work(
             started.set()
             if not released.wait(timeout=2):
                 raise AssertionError("cancelled waiter was not released")
-            return dumps_result(parse_application_log("database timeout"))
+            return dumps_result(_local("application-log", "database timeout"))
 
         def revoke(self, *, terminate: bool) -> None:
             revocations.append(terminate)
@@ -470,8 +516,9 @@ async def test_backend_cancellation_revokes_without_terminating_running_work(
     monkeypatch.setattr(parse_job, "apply_async", lambda **kwargs: FakeResult())
     monkeypatch.setattr(celery_app, "AsyncResult", lambda task_id: FakeResult())
     sink = RecordingSink()
-    async with CeleryExecutionBackend(sink=sink) as backend:
-        task = asyncio.create_task(backend.run(parse_application_log, "database timeout"))
+    async with CeleryExecutionBackend() as backend:
+        engine = ParseEngine(backend=backend, sink=sink)
+        task = asyncio.create_task(engine.parse(_request()))
         try:
             assert await asyncio.to_thread(started.wait, 2)
             task.cancel()
@@ -481,16 +528,79 @@ async def test_backend_cancellation_revokes_without_terminating_running_work(
             released.set()
     assert revocations == [False]
     assert [event.name for event in sink.events] == [
-        "ExecutionSubmitted",
-        "ExecutionStarted",
-        "ExecutionCancelled",
+        "ParserSelected",
+        "ParseStarted",
+        "ParseCancelled",
     ]
 
 
-async def test_map_failure_verifier_consumes_both_failures_and_recovers(
+async def test_cancellation_during_submission_revokes_the_submitted_job(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from examples.integrations.celery_example import verify_map_failure_cleanup
+    submitting = threading.Event()
+    release = threading.Event()
+    revocations: list[bool] = []
+
+    class FakeResult:
+        id = "late-task"
+
+        def revoke(self, *, terminate: bool) -> None:
+            revocations.append(terminate)
+
+    def slow_submit(**kwargs: object) -> FakeResult:
+        submitting.set()
+        release.wait(timeout=2)
+        return FakeResult()
+
+    monkeypatch.setattr(parse_job, "apply_async", slow_submit)
+    async with CeleryExecutionBackend() as backend:
+        task = asyncio.create_task(backend.execute(_request()))
+        assert await asyncio.to_thread(submitting.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert revocations == [False]
+
+
+async def test_shutdown_revokes_submitted_jobs_and_is_idempotent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waiting = threading.Event()
+    release = threading.Event()
+    revocations: list[str] = []
+
+    class FakeResult:
+        def __init__(self, task_id: str = "queued-task") -> None:
+            self.id = task_id
+
+        def get(self, **kwargs: object) -> str:
+            waiting.set()
+            release.wait(timeout=2)
+            raise ValueError("task revoked")
+
+        def revoke(self, *, terminate: bool) -> None:
+            assert terminate is False
+            revocations.append(self.id)
+            release.set()
+
+    monkeypatch.setattr(parse_job, "apply_async", lambda **kwargs: FakeResult())
+    monkeypatch.setattr(celery_app, "AsyncResult", FakeResult)
+    backend = CeleryExecutionBackend()
+    task = asyncio.create_task(backend.execute(_request()))
+    assert await asyncio.to_thread(waiting.wait, 2)
+    await backend.shutdown()
+    await backend.shutdown()
+    with pytest.raises(ValueError, match="revoked"):
+        await task
+    assert revocations == ["queued-task"]
+
+
+async def test_batch_failure_verifier_consumes_both_failures_and_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from examples.integrations.celery_example import verify_batch_failure_cleanup
 
     jobs: dict[str, dict[str, object]] = {}
 
@@ -512,5 +622,5 @@ async def test_map_failure_verifier_consumes_both_failures_and_recovers(
 
     monkeypatch.setattr(parse_job, "apply_async", submit)
     monkeypatch.setattr(celery_app, "AsyncResult", RemoteResult)
-    await verify_map_failure_cleanup()
+    await verify_batch_failure_cleanup()
     assert [job["schema_version"] for job in jobs.values()] == ["2", "2", "1"]

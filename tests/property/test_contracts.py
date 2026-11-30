@@ -20,6 +20,7 @@ from parsefabric.models import JSONValue
 from parsefabric.parser import DeterministicParser
 from parsefabric.partitioning import LinePartitioner
 from parsefabric.patterns import RegexPattern
+from parsefabric.requests import MaterializeRequest, ParseRequest
 from parsefabric.serialization import dumps_result, loads_result
 from tests.support.aio import collect
 
@@ -73,8 +74,10 @@ def test_generated_unicode_parse_bytes_spans_and_evidence_roundtrip(
     async def verify() -> None:
         parser, engine = _parser(), ParseEngine()
         context = ParseContext(source_id="generated", source_offset=offset)
-        result = await engine.parse(parser, source, context)
-        assert result == await engine.parse(parser, source.encode("utf-8"), context)
+        result = await engine.parse(ParseRequest(parser=parser, source=source, context=context))
+        assert result == await engine.parse(
+            ParseRequest(parser=parser, source=source.encode("utf-8"), context=context)
+        )
         assert loads_result(dumps_result(result)) == result
         cursor = offset
         assert len(result.events) == len(source.splitlines())
@@ -89,7 +92,9 @@ def test_generated_unicode_parse_bytes_spans_and_evidence_roundtrip(
         assert cursor == offset + len(source.encode("utf-8"))
         aggregates = await parser.aggregate(_stream(result.events))
         decoded = await ParseEngine().deserialize(await ParseEngine().serialize(aggregates))
-        rebuilt = await engine.materialize(parser, source, decoded, context)
+        rebuilt = await engine.materialize(
+            MaterializeRequest(parser=parser, source=source, aggregates=decoded, context=context)
+        )
         assert dumps_result(replace(result, events=rebuilt)) == dumps_result(result)
 
     asyncio.run(verify())
@@ -118,7 +123,7 @@ def test_generated_partition_limits_exact_events_and_normalized_reconstruction(
         )
         source = "".join(partition.content for partition in partitions)
         assert source == "\n".join(records)
-        expected = await parser.parse(source, ParseContext(source_id="partitioned"))
+        expected = await parser.parse(source, context=ParseContext(source_id="partitioned"))
         observed: list[ParsedEvent] = []
         byte_offset = 0
         for partition in partitions:
@@ -128,7 +133,7 @@ def test_generated_partition_limits_exact_events_and_normalized_reconstruction(
             assert len(partition.content.encode("utf-8")) <= max_bytes
             result = await parser.parse(
                 partition.content,
-                ParseContext(source_id="partitioned", source_offset=partition.start_offset),
+                context=ParseContext(source_id="partitioned", source_offset=partition.start_offset),
             )
             for event in result.events:
                 assert event.evidence.line_number is not None
@@ -150,7 +155,9 @@ def test_generated_json_retained_and_reparsed_materialization(value: JSONValue) 
     async def verify() -> None:
         parser, engine = JSONParser(), ParseEngine()
         source = json.dumps(value, ensure_ascii=False, allow_nan=False)
-        result = await engine.parse(parser, source, ParseContext(source_id="json"))
+        result = await engine.parse(
+            ParseRequest(parser=parser, source=source, context=ParseContext(source_id="json"))
+        )
         assert not result.errors
         assert len(result.events) == 1
         assert result.events[0].attributes["value"] == value
@@ -159,7 +166,9 @@ def test_generated_json_retained_and_reparsed_materialization(value: JSONValue) 
             aggregator = EvidenceAggregator(reproducible=reproducible)
             aggregates = await aggregator.aggregate(result.events)
             decoded = await ParseEngine().deserialize(await ParseEngine().serialize(aggregates))
-            rebuilt = await aggregator.materialize(decoded, result.events if reproducible else None)
+            rebuilt = await aggregator.materialize(
+                decoded, events=result.events if reproducible else None
+            )
             assert dumps_result(replace(result, events=rebuilt)) == dumps_result(result)
 
     asyncio.run(verify())
@@ -199,7 +208,7 @@ def test_generated_arbitrary_bytes_fail_explicitly_or_preserve_json_result(
             except UnicodeDecodeError:
                 return
             raise AssertionError("invalid UTF-8 did not fail explicitly") from None
-        result = await parser.parse(payload, ParseContext(source_id="bytes"))
+        result = await parser.parse(payload, context=ParseContext(source_id="bytes"))
         assert len(result.events) == 1
         event = result.events[0]
         assert event.evidence.start_offset == 0

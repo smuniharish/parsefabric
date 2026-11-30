@@ -67,7 +67,7 @@ class KeyValueParser(Parser):
         )
 
     @override
-    async def parse(self, source: object, context: ParseContext | None = None) -> ParseResult:
+    async def parse(self, source: object, *, context: ParseContext | None = None) -> ParseResult:
         if not isinstance(source, str):
             raise TypeError("key-value records must be text")
         offset = (context.source_offset if context else None) or 0

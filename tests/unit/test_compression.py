@@ -16,6 +16,7 @@ from parsefabric import (
 from parsefabric.builtins import TimestampedLogParser
 from parsefabric.compression import DEFAULT_TOKENIZER, ApproximateTokenizer, Tokenizer
 from parsefabric.engine import ParseEngine
+from parsefabric.requests import AggregateRequest, ParseRequest
 
 if TYPE_CHECKING:
     from parsefabric.aggregation import Aggregate
@@ -29,8 +30,10 @@ LOG = "".join(
 async def _aggregates(source: str) -> tuple[Aggregate, ...]:
     engine = ParseEngine()
     parser = TimestampedLogParser()
-    result = await engine.parse(parser, source, ParseContext(source_id="ops"))
-    return await engine.aggregate(parser, result.events)
+    result = await engine.parse(
+        ParseRequest(parser=parser, source=source, context=ParseContext(source_id="ops"))
+    )
+    return await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
 
 
 def _encode(aggregates: tuple[Aggregate, ...]) -> str:
@@ -62,7 +65,7 @@ def _encode(aggregates: tuple[Aggregate, ...]) -> str:
 async def test_measures_application_output_against_utf8_input() -> None:
     aggregates = await _aggregates(LOG)
     wire = _encode(aggregates)
-    metrics = await measure_compression(LOG, wire)
+    metrics = await measure_compression(LOG, output=wire)
 
     assert isinstance(metrics, CompressionMetrics)
     assert metrics.input_bytes == len(LOG.encode())
@@ -77,14 +80,14 @@ async def test_measures_application_output_against_utf8_input() -> None:
 
 async def test_small_inputs_report_negative_savings_honestly() -> None:
     source = "2026-10-01T08:00:00Z INFO up\n"
-    metrics = await measure_compression(source, _encode(await _aggregates(source)))
+    metrics = await measure_compression(source, output=_encode(await _aggregates(source)))
     assert metrics.bytes_saved < 0
     assert metrics.reduction_percent is not None
     assert metrics.reduction_percent < 0
 
 
 async def test_empty_input_has_no_percentages() -> None:
-    metrics = await measure_compression("", "[]")
+    metrics = await measure_compression("", output="[]")
     assert metrics.output_bytes == 2
     assert metrics.reduction_percent is None
     assert metrics.token_reduction_percent is None
@@ -102,11 +105,11 @@ class WordTokenizer(Tokenizer):
 async def test_custom_tokenizer_counts_text_and_decoded_bytes() -> None:
     wire = _encode(await _aggregates(LOG))
     tokenizer = WordTokenizer()
-    metrics = await measure_compression(LOG.encode(), wire.encode(), tokenizer=tokenizer)
+    metrics = await measure_compression(LOG.encode(), output=wire.encode(), tokenizer=tokenizer)
     assert metrics.input_tokens == len(LOG.split())
     assert metrics.output_bytes == len(wire.encode())
     tokenizer.seen.clear()
-    await measure_compression(b"\xffok", "x", tokenizer=tokenizer)
+    await measure_compression(b"\xffok", output="x", tokenizer=tokenizer)
     assert tokenizer.seen == ["\ufffdok", "x"]
 
 
@@ -126,7 +129,7 @@ def test_approximate_tokenizer_rejects_invalid_ratios(bad: object) -> None:
 
 
 async def test_bytes_are_estimated_from_their_length_even_when_not_utf8() -> None:
-    metrics = await measure_compression(b"\xff" * 400, b"\xc3\xa9")
+    metrics = await measure_compression(b"\xff" * 400, output=b"\xc3\xa9")
     assert (metrics.input_bytes, metrics.input_tokens) == (400, 100)
     assert (metrics.output_bytes, metrics.output_tokens) == (2, 1)
 
@@ -135,17 +138,17 @@ async def test_bytes_are_estimated_from_their_length_even_when_not_utf8() -> Non
 async def test_rejects_invalid_source(bad: object) -> None:
     with pytest.raises(TypeError, match="source"):
         # pyrefly: ignore[bad-argument-type]
-        await measure_compression(bad, "")
+        await measure_compression(bad, output="")
 
 
 @pytest.mark.parametrize("bad", [None, (), ["x"]])
 async def test_rejects_unencoded_output(bad: object) -> None:
     with pytest.raises(TypeError, match="output"):
         # pyrefly: ignore[bad-argument-type]
-        await measure_compression("x", bad)
+        await measure_compression("x", output=bad)
 
 
 async def test_rejects_a_tokenizer_that_is_not_a_tokenizer() -> None:
     with pytest.raises(TypeError, match="Tokenizer"):
         # pyrefly: ignore[bad-argument-type]
-        await measure_compression("x", "y", tokenizer=len)
+        await measure_compression("x", output="y", tokenizer=len)

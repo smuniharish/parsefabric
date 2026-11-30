@@ -64,7 +64,7 @@ _MISSING_REQUIRED = "Include every error/warning finding with its exact total."
 
 async def _fence_aggregates() -> Any:
     parser = MixedContentParser(code_detector=None)
-    result = await parser.parse("```\n```", ParseContext(source_id="fences"))
+    result = await parser.parse("```\n```", context=ParseContext(source_id="fences"))
     return await EvidenceAggregator().aggregate(result.events)
 
 
@@ -263,21 +263,21 @@ async def test_terminal_events_close_the_innermost_matching_span() -> None:
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     sink = OpenTelemetryObservabilitySink(provider.get_tracer("test"))
-    await sink.emit(LifecycleEvent("ExecutionSubmitted"))
+    await sink.emit(LifecycleEvent("AggregationStarted"))
     await sink.emit(LifecycleEvent("ParseCompleted"))
     assert exporter.get_finished_spans() == ()
     await sink.emit(LifecycleEvent("ParserSelected"))
-    await sink.emit(LifecycleEvent("ExecutionSubmitted"))
+    await sink.emit(LifecycleEvent("AggregationStarted"))
     await sink.emit(LifecycleEvent("ParseCompleted"))
     (parse,) = exporter.get_finished_spans()
     assert parse.name == "parsefabric.parse"
-    await sink.emit(LifecycleEvent("ExecutionCompleted"))
-    await sink.emit(LifecycleEvent("ExecutionCompleted"))
+    await sink.emit(LifecycleEvent("AggregationCompleted"))
+    await sink.emit(LifecycleEvent("AggregationCompleted"))
     names = [span.name for span in exporter.get_finished_spans()]
     assert names == [
         "parsefabric.parse",
-        "parsefabric.execution",
-        "parsefabric.execution",
+        "parsefabric.aggregation",
+        "parsefabric.aggregation",
     ]
 
 

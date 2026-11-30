@@ -68,7 +68,7 @@ before scheduling work:
 | Capability | Promise | Checked by |
 | --- | --- | --- |
 | `deterministic` | The same input and context always produce the same result | Aggregation: deterministic, stateless parsers store line positions instead of events |
-| `parallel_safe` | One instance may parse several inputs concurrently | `parse_async_iter` with `max_concurrency` above 1 |
+| `parallel_safe` | One instance may parse several inputs concurrently | `parse_stream` and `parse_batch` with `max_concurrency` above 1 |
 | `partitionable`, `partition_framing` | A document may be split, for example by `"line"`, and its chunks parsed independently | `LinePartitioner` |
 | `stateful` | Results depend on earlier inputs | Aggregation: stateful parsers retain their events |
 | `requires_order` | Inputs must be parsed in order | Cannot be combined with `parallel_safe` |
@@ -81,7 +81,7 @@ order-dependent parser cannot be parallel-safe.
 
 ## Write a parser class
 
-For formats that are not line-by-line pattern matching, subclass `Parser`,
-`AsyncParser` or `SemanticParser`; see [Parsers](../extending/parsers.md).
+For formats that are not line-by-line pattern matching, subclass `Parser`
+or `SemanticParser`; see [Parsers](../extending/parsers.md).
 To keep and look up parsers by name, or to publish them as plugins, see
 [Parser registries](../extending/registries.md).

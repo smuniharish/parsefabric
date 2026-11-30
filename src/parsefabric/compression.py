@@ -110,8 +110,8 @@ async def _measure(value: str | bytes, name: str, tokenizer: Tokenizer) -> tuple
 
 async def measure_compression(
     source: str | bytes,
-    output: str | bytes,
     *,
+    output: str | bytes,
     tokenizer: Tokenizer = DEFAULT_TOKENIZER,
 ) -> CompressionMetrics:
     """Compare a source with the output an application produced from it.

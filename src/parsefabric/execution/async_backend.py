@@ -2,61 +2,27 @@
 
 from __future__ import annotations
 
-import asyncio
-import inspect
-from typing import TYPE_CHECKING, Any, overload, override
+from typing import TYPE_CHECKING, override
 
-from parsefabric.execution.base import ExecutionBackend
+from parsefabric.execution.base import ExecutionBackend, run_request
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine
+    from parsefabric.models import ParseResult
+    from parsefabric.requests import ParseRequest
 
 
 class AsyncExecutionBackend(ExecutionBackend):
-    """Run callables directly on the current event loop.
+    """Await parsers directly on the current event loop; the engine's default.
 
-    Synchronous callables run inline and block the loop while they run, so
-    use this backend for asynchronous parsers or light work. Awaitable
-    results are awaited.
-
-    Args:
-        sink: Destination for ``Execution*`` lifecycle events.
+    Use it for parsers whose `Parser.parse` awaits I/O or does light work.
+    Cancellation and timeouts interrupt the parse at its next ``await``.
+    Parsers that block or burn CPU belong on `ThreadExecutionBackend` or
+    `ProcessExecutionBackend`.
     """
 
-    @overload
-    async def run[R](
-        self,
-        function: Callable[..., Coroutine[Any, Any, R] | Awaitable[R]],
-        /,
-        *args: object,
-        **kwargs: object,
-    ) -> R: ...
-
-    @overload
-    async def run[R](
-        self,
-        function: Callable[..., R],
-        /,
-        *args: object,
-        **kwargs: object,
-    ) -> R: ...
-
     @override
-    async def run(self, function: Callable[..., Any], /, *args: object, **kwargs: object) -> Any:
-        await self.emit("ExecutionSubmitted")
-        await self.emit("ExecutionStarted")
-        try:
-            result = function(*args, **kwargs)
-            if inspect.isawaitable(result):
-                result = await result
-        except asyncio.CancelledError:
-            await self.emit("ExecutionCancelled")
-            raise
-        except Exception as error:
-            await self.emit("ExecutionFailed", error_type=type(error).__name__)
-            raise
-        await self.emit("ExecutionCompleted")
-        return result
+    async def execute(self, request: ParseRequest) -> ParseResult:
+        return await run_request(request)
 
     @override
     async def shutdown(self) -> None:

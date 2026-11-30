@@ -84,6 +84,7 @@ def contract_checks() -> list[tuple[type, str]]:
     from parsefabric.parser import Parser
     from parsefabric.partitioning import Partitioner
     from parsefabric.patterns import Pattern
+    from parsefabric.provenance import ProvenanceRecorder
     from parsefabric.registry import ParserRegistry
 
     return [
@@ -94,6 +95,7 @@ def contract_checks() -> list[tuple[type, str]]:
         (JSONCodec, "check_json_codec"),
         (Partitioner, "check_partitioner"),
         (ExecutionBackend, "check_execution_backend"),
+        (ProvenanceRecorder, "check_provenance_recorder"),
         (ObservabilitySink, "check_observability_sink"),
         (LanguageModel, "check_language_model"),
         (ParserRegistry, "check_parser_registry"),
@@ -111,12 +113,13 @@ def identify(extension: object) -> tuple[type, str]:
 
 
 async def sample_events(text: str) -> Any:
-    from parsefabric import ParseContext, ParseEngine
+    from parsefabric import ParseContext, ParseEngine, ParseRequest
     from parsefabric.builtins import ApplicationLogParser
 
-    result = await ParseEngine().parse(
-        ApplicationLogParser(), text, ParseContext(source_id="sample")
+    request = ParseRequest(
+        parser=ApplicationLogParser(), source=text, context=ParseContext(source_id="sample")
     )
+    result = await ParseEngine().parse(request)
     if not result.events:
         raise UsageError("the input produced no events from ApplicationLogParser")
     return result.events
@@ -139,7 +142,7 @@ def expectations(pairs: list[str]) -> dict[str, str | None]:
 
 
 async def check(extension: Any, base: type, name: str, arguments: argparse.Namespace) -> None:
-    from parsefabric import ParseContext, testing
+    from parsefabric import ParseContext, ParseRequest, testing
     from parsefabric.aggregation import EvidenceAggregator
     from parsefabric.builtins import ApplicationLogParser, JSONParser
 
@@ -147,25 +150,30 @@ async def check(extension: Any, base: type, name: str, arguments: argparse.Names
     source = arguments.input.read_text(encoding="utf-8") if arguments.input else None
     if name == "check_parser":
         text = required(source, "--input FILE", base)
-        await contract(extension, text, ParseContext(source_id=arguments.input.name))
+        context = ParseContext(source_id=arguments.input.name)
+        await contract(ParseRequest(parser=extension, source=text, context=context))
     elif name == "check_pattern":
         matching = required(arguments.matching, "--matching TEXT", base)
-        contract(extension, matching, required(arguments.other, "--other TEXT", base))
+        other = required(arguments.other, "--other TEXT", base)
+        contract(extension, matching=matching, other=other)
     elif name == "check_aggregator":
-        await contract(extension, await sample_events(source or SAMPLE_LOG))
+        await contract(extension, events=await sample_events(source or SAMPLE_LOG))
     elif name == "check_codec":
         events = await sample_events(source or SAMPLE_LOG)
-        await contract(extension, await EvidenceAggregator().aggregate(events))
+        await contract(extension, aggregates=await EvidenceAggregator().aggregate(events))
     elif name == "check_partitioner":
         lines = (source or SAMPLE_LOG).splitlines()
-        await contract(extension, lines, capabilities=ApplicationLogParser().capabilities)
+        capabilities = ApplicationLogParser().capabilities
+        await contract(extension, lines=lines, capabilities=capabilities)
     elif name == "check_parser_registry":
-        await contract(extension, [ApplicationLogParser(), JSONParser()])
+        await contract(extension, parsers=[ApplicationLogParser(), JSONParser()])
     elif name == "check_code_detector":
-        await contract(extension, expectations(required(arguments.expect, "--expect", base)))
+        expected = expectations(required(arguments.expect, "--expect", base))
+        await contract(extension, expected=expected)
     elif name == "check_command_output_backend":
         command = required(arguments.command, "--command NAME", base)
-        await contract(extension, command, required(source, "--input FILE", base))
+        output = required(source, "--input FILE", base)
+        await contract(extension, command=command, output=output)
     else:
         await contract(extension)
 

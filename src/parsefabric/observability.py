@@ -36,7 +36,6 @@ _LOGGER = logging.getLogger("parsefabric.observability")
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _SPAN_STARTS = {
     "ParserSelected": "parse",
-    "ExecutionSubmitted": "execution",
     "AggregationStarted": "aggregation",
     "MaterializeStarted": "materialize",
 }
@@ -44,9 +43,6 @@ _SPAN_ENDS = {
     "ParseCompleted": ("parse", False),
     "ParseFailed": ("parse", True),
     "ParseCancelled": ("parse", False),
-    "ExecutionCompleted": ("execution", False),
-    "ExecutionFailed": ("execution", True),
-    "ExecutionCancelled": ("execution", False),
     "AggregationCompleted": ("aggregation", False),
     "AggregationFailed": ("aggregation", True),
     "AggregationCancelled": ("aggregation", False),
@@ -158,7 +154,7 @@ class CompositeObservabilitySink(ObservabilitySink):
     @override
     async def emit(self, event: LifecycleEvent) -> None:
         for sink in self._sinks:
-            await publish(sink, event)
+            await publish(sink, event=event)
 
     @override
     async def flush(self) -> None:
@@ -191,7 +187,7 @@ class CompositeObservabilitySink(ObservabilitySink):
             )
 
 
-async def publish(sink: ObservabilitySink, event: LifecycleEvent) -> None:
+async def publish(sink: ObservabilitySink, *, event: LifecycleEvent) -> None:
     """Emit ``event`` to ``sink``, logging instead of raising on sink errors.
 
     ParseFabric publishes every lifecycle event through this function. Call it
@@ -247,8 +243,8 @@ def _nanoseconds(moment: datetime) -> int:
 class OpenTelemetryObservabilitySink(ObservabilitySink):
     """Record lifecycle events as OpenTelemetry spans and span events.
 
-    Start events (``ParserSelected``, ``ExecutionSubmitted``,
-    ``AggregationStarted``, ``MaterializeStarted``) open a span named
+    Start events (``ParserSelected``, ``AggregationStarted``,
+    ``MaterializeStarted``) open a span named
     ``parsefabric.<operation>`` that nests under the innermost open operation
     of the same task; the matching completion, failure or cancellation event
     ends it, failures with an error status. Other events become span events.

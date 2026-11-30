@@ -7,6 +7,7 @@ from custom_sql import SQLStatementParser
 from parsefabric.engine import ParseEngine
 from parsefabric.errors import CapabilityError, ParseError
 from parsefabric.models import ParseContext
+from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
 from tests.support.grouped import rows
 from tests.support.paths import EXAMPLE_DATA
 
@@ -18,7 +19,7 @@ async def test_sql_fixture_preserves_operations_order_tables_and_evidence() -> N
     parser = SQLStatementParser()
     engine = ParseEngine()
     context = ParseContext(source_id=_SOURCE.name, source_offset=27)
-    result = await engine.parse(parser, source, context)
+    result = await engine.parse(ParseRequest(parser=parser, source=source, context=context))
     assert len(result.events) == 25
     assert [result.events[i].evidence.line_number for i in (0, 2, 8, 9, 24)] == [
         2,
@@ -49,7 +50,7 @@ async def test_sql_fixture_preserves_operations_order_tables_and_evidence() -> N
         )
         assert "raw_sql" not in event.attributes
 
-    (document,) = await engine.aggregate(parser, result.events)
+    (document,) = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     assert document.event_type == "sql_statement"
     assert (document.source_id, document.parser_name) == (
         _SOURCE.name,
@@ -76,7 +77,9 @@ async def test_sql_fixture_preserves_operations_order_tables_and_evidence() -> N
     assert group.evidence[0].message == "select shop.orders"
     assert group.evidence[0].positions[0] == lines[0]
 
-    restored = await engine.materialize(parser, source, (document,), context)
+    restored = await engine.materialize(
+        MaterializeRequest(parser=parser, source=source, aggregates=(document,), context=context)
+    )
     assert restored == result.events
     assert restored[8].attributes["sql"] == sql
     assert restored[9].attributes["tables"] == ["shop.customers", "shop.orders"]
@@ -101,18 +104,18 @@ async def test_sql_input_and_aggregation_failures_are_explicit() -> None:
     assert (await parser.parse("-- comments only")).events == ()
     result = await parser.parse(
         "SELECT 'a;b' AS label;\nSELECT 'c' AS label;",
-        ParseContext(source_id="one.sql"),
+        context=ParseContext(source_id="one.sql"),
     )
     assert len(result.events) == 2
     assert result.events[0].attributes["sql"] == "SELECT 'a;b' AS label"
     assert result.events[1].evidence.line_number == 2
     with pytest.raises(ValueError, match="source order"):
         await parser.aggregate(reversed(result.events))
-    other = (await parser.parse("SELECT 3;", ParseContext(source_id="two.sql"))).events
+    other = (await parser.parse("SELECT 3;", context=ParseContext(source_id="two.sql"))).events
     with pytest.raises(ValueError, match="source document"):
         await parser.aggregate((*result.events, *other))
     unicode_result = await parser.parse(
-        "SELECT 'café; open' AS label;\nSELECT 2;", ParseContext(source_offset=13)
+        "SELECT 'café; open' AS label;\nSELECT 2;", context=ParseContext(source_offset=13)
     )
     assert unicode_result.events[0].evidence.end_offset == 13 + len(
         "SELECT 'café; open' AS label;".encode()
@@ -143,11 +146,13 @@ async def test_repeated_sql_references_round_trip_queries() -> None:
     parser = SQLStatementParser()
     engine = ParseEngine()
     context = ParseContext(source_id="shop.sql")
-    result = await engine.parse(parser, source, context)
-    (document,) = await engine.aggregate(parser, result.events)
+    result = await engine.parse(ParseRequest(parser=parser, source=source, context=context))
+    (document,) = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     select = "select shop.orders"
     assert rows(document) == [(None, select, "1,2", 2)]
-    restored = await engine.materialize(parser, source, (document,), context)
+    restored = await engine.materialize(
+        MaterializeRequest(parser=parser, source=source, aggregates=(document,), context=context)
+    )
     expected_query = "SELECT id, total_cents FROM shop.orders WHERE status = 'pending'"
     assert [event.attributes["sql"] for event in restored] == [expected_query] * 2
 
@@ -156,7 +161,7 @@ async def test_repeated_sql_references_round_trip_queries() -> None:
         + "\nUPDATE shop.orders SET status = 'processing' WHERE id = 4101;\n"
         + source.splitlines()[0]
     )
-    ordered = await parser.parse(separated, ParseContext(source_id="shop.sql"))
+    ordered = await parser.parse(separated, context=ParseContext(source_id="shop.sql"))
     (aggregate,) = await parser.aggregate(ordered.events)
     update = "update shop.orders"
     assert rows(aggregate) == [(None, select, "1,2,4", 3), (None, update, "3", 1)]
@@ -192,9 +197,13 @@ async def test_sql_materialize_round_trips_fixture_and_edge_sources() -> None:
     for source, source_id in sources:
         parser = SQLStatementParser()
         context = ParseContext(source_id=source_id)
-        result = await engine.parse(parser, source, context)
-        (document,) = await engine.aggregate(parser, result.events)
-        restored = await engine.materialize(parser, source, (document,), context)
+        result = await engine.parse(ParseRequest(parser=parser, source=source, context=context))
+        (document,) = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
+        restored = await engine.materialize(
+            MaterializeRequest(
+                parser=parser, source=source, aggregates=(document,), context=context
+            )
+        )
         assert restored == result.events
         assert [event.attributes["sql"] for event in restored] == [
             event.attributes["sql"] for event in result.events

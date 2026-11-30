@@ -1,0 +1,9 @@
+default store: InMemoryProvenanceStore
+  5 DERIVED_FROM links: 1 from checkout.log to the parse, 4 from the parse to its events
+  instrumentation errors: 0
+custom store writes: {'Execution': 2, 'ExecutionCompletedEvent': 1, 'ExecutionStartedEvent': 1, 'ProvenanceLink': 1}
+  plugin evidence parsefabric.parse: application-log 1 parsed 4 event(s)
+custom recorder:
+  application-log v1 checkout.log: 4 events
+  application-log v1 corrupt.log: failed: TypeError
+provenance disabled: recorder None, 4 events parsed

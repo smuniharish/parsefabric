@@ -17,7 +17,7 @@ A tokenizer that counts words and punctuation marks:
 import asyncio
 import re
 
-from parsefabric import ParseEngine, measure_compression
+from parsefabric import AggregateRequest, ParseEngine, ParseRequest, measure_compression
 from parsefabric.builtins import ApplicationLogParser
 from parsefabric.compression import Tokenizer
 from parsefabric.testing import check_tokenizer
@@ -37,9 +37,10 @@ async def main() -> None:
     source = "payment gateway timed out after 30 seconds, retry scheduled\n" * 100
     engine = ParseEngine()
     parser = ApplicationLogParser()
-    result = await engine.parse(parser, source)
-    stored = await engine.serialize(await engine.aggregate(parser, result.events))
-    metrics = await measure_compression(source, stored, tokenizer=WordTokenizer())
+    result = await engine.parse(ParseRequest(parser=parser, source=source))
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
+    stored = await engine.serialize(aggregates)
+    metrics = await measure_compression(source, output=stored, tokenizer=WordTokenizer())
     print(metrics.input_tokens, metrics.output_tokens < metrics.input_tokens)
 
 
@@ -50,7 +51,7 @@ asyncio.run(main())
 1000 True
 ```
 
-`check_tokenizer(tokenizer, samples)` checks that empty text counts zero
+`check_tokenizer(tokenizer, samples=...)` checks that empty text counts zero
 tokens, that counts are integers that never shrink as text is appended, and
 that `count_bytes` agrees with `count` for UTF-8 text.
 

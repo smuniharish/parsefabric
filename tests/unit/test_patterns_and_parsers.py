@@ -16,6 +16,7 @@ from parsefabric.patterns import (
     RegexPattern,
     StructuredPattern,
 )
+from parsefabric.requests import MaterializeRequest, ParseRequest
 from tests.support.aio import collect
 from tests.support.parsers import StatefulSequenceParser
 
@@ -37,9 +38,11 @@ def test_pattern_kinds_are_independently_composable() -> None:
 async def test_application_parser_supports_multiple_patterns_and_evidence() -> None:
     parser = ApplicationLogParser()
     result = await ParseEngine().parse(
-        parser,
-        "database timeout; connection refused",
-        ParseContext(source_id="service.log", correlation_id="trace-1"),
+        ParseRequest(
+            parser=parser,
+            source="database timeout; connection refused",
+            context=ParseContext(source_id="service.log", correlation_id="trace-1"),
+        ),
     )
     assert {event.event_type for event in result.events} == {
         "timeout",
@@ -53,9 +56,11 @@ async def test_application_parser_supports_multiple_patterns_and_evidence() -> N
 
 async def test_source_offset_is_preserved_in_pattern_evidence() -> None:
     result = await ParseEngine().parse(
-        ApplicationLogParser(),
-        "timeout",
-        ParseContext(source_id="chunked", source_offset=200),
+        ParseRequest(
+            parser=ApplicationLogParser(),
+            source="timeout",
+            context=ParseContext(source_id="chunked", source_offset=200),
+        ),
     )
     assert result.events[0].evidence.start_offset == 200
     assert result.events[0].evidence.end_offset == 207
@@ -82,7 +87,7 @@ async def test_json_parser_and_invalid_json() -> None:
             )
         )
     original = "INFO private one\nINFO private two"
-    invalid = await JSONParser().parse(original, ParseContext(source_id="raw.txt"))
+    invalid = await JSONParser().parse(original, context=ParseContext(source_id="raw.txt"))
     assert len(invalid.events) == 1
     assert invalid.events[0].event_type == "unparsed"
     assert invalid.events[0].attributes == {"text": original}
@@ -99,13 +104,15 @@ async def test_json_parser_and_invalid_json() -> None:
         ({"text": original}, 1)
     ]
     assert not document.retains_events
-    restored = await ParseEngine().materialize(JSONParser(), original, (document,))
+    restored = await ParseEngine().materialize(
+        MaterializeRequest(parser=JSONParser(), source=original, aggregates=(document,))
+    )
     assert restored == invalid.events
     assert restored[0].attributes == {"text": original}
 
     offset = ParseContext(source_id="bytes.txt", source_offset=10)
     raw_bytes = b'{"status":'
-    invalid_bytes = await JSONParser().parse(raw_bytes, offset)
+    invalid_bytes = await JSONParser().parse(raw_bytes, context=offset)
     assert invalid_bytes.events[0].attributes == {"text": raw_bytes.decode()}
     assert invalid_bytes.events[0].evidence.start_offset == 10
     assert invalid_bytes.events[0].evidence.end_offset == 10 + len(raw_bytes)

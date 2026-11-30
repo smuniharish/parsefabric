@@ -59,7 +59,7 @@ LOGISH_LINES = st.lists(st.one_of(WORDS, WHITESPACE), max_size=12).map("".join)
 
 def _parse(parser: object, source: object, context: ParseContext | None = None):
     # pyrefly: ignore[missing-attribute]
-    return asyncio.run(parser.parse(source, context))
+    return asyncio.run(parser.parse(source, context=context))
 
 
 def _reference_lines(text: str) -> list[tuple[str, int]]:
@@ -209,7 +209,7 @@ def test_mixed_content_loses_no_line_and_rebuilds_its_events(
     assert numbers == sorted(numbers)
     assert result == _parse(parser, text, ParseContext(source_id="mixed"))
     aggregates = asyncio.run(parser.aggregate(result.events))
-    restored = asyncio.run(parser.aggregator.materialize(aggregates, result.events))
+    restored = asyncio.run(parser.aggregator.materialize(aggregates, events=result.events))
     assert restored == result.events
 
 

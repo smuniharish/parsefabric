@@ -8,7 +8,7 @@ ParseFabric is installed.
 | Skill | Use it to |
 | --- | --- |
 | [`parsefabric`](parsefabric.md) | Use ParseFabric in an application: parse logs, JSON, tracebacks, command output and mixed documents with evidence, store and rebuild aggregates, stream and partition work, send telemetry, write checked model summaries, and troubleshoot. |
-| [`parsefabric-extend`](parsefabric-extend.md) | Extend ParseFabric: subclass one of its abstract base classes, such as a parser, codec, execution backend, sink or language model, and prove it with the contract checks. |
+| [`parsefabric-extend`](parsefabric-extend.md) | Extend ParseFabric: subclass one of its abstract base classes, such as a parser, codec, execution backend, sink, provenance recorder or language model, and prove it with the contract checks. |
 
 Each skill's description names the tasks it covers and hands over to the
 other skill where they meet, so an agent loads only the one it needs.

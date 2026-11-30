@@ -2,13 +2,14 @@
 
 Every extension point is an abstract base class. These checks exercise the
 behavior the rest of ParseFabric relies on, so a subclass that passes them
-can be dropped into the engine, a partitioned run or an execution backend.
+can be dropped into the engine, a partitioned run, an execution backend
+or a provenance pipeline.
 They are plain coroutines that raise `AssertionError` with a description of
 the first broken rule, so they work with any test runner:
 
 ```python
 async def test_my_parser_honors_the_parser_contract() -> None:
-    await check_parser(MyParser(), "2026-01-01 ERROR disk full")
+    await check_parser(ParseRequest(parser=MyParser(), source="2026-01-01 ERROR disk full"))
 ```
 
 The built-in implementations pass every check.
@@ -16,7 +17,9 @@ The built-in implementations pass every check.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import asyncio
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, override
 
 from parsefabric.aggregation import Aggregate, Aggregator
 from parsefabric.builtins.cli_output import CLIOutputParser, CommandOutputBackend
@@ -26,14 +29,16 @@ from parsefabric.codecs import AggregateCodec, JSONCodec
 from parsefabric.compression import Tokenizer
 from parsefabric.engine import ParseEngine
 from parsefabric.errors import DuplicateParserError, RegistryError
-from parsefabric.execution import ExecutionBackend
+from parsefabric.execution import ExecutionBackend, run_request
 from parsefabric.llm import ChatMessage, LanguageModel
 from parsefabric.models import ParseContext, ParsedEvent, ParseResult
 from parsefabric.observability import LifecycleEvent, ObservabilitySink
 from parsefabric.parser import Parser
 from parsefabric.partitioning import Partition, Partitioner
 from parsefabric.patterns import Pattern, PatternMatch
+from parsefabric.provenance import ProvenanceRecord, ProvenanceRecorder
 from parsefabric.registry import ParserRegistry
+from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
 from parsefabric.serialization import dumps_result, loads_result
 
 if TYPE_CHECKING:
@@ -54,6 +59,7 @@ __all__ = [
     "check_parser_registry",
     "check_partitioner",
     "check_pattern",
+    "check_provenance_recorder",
     "check_tokenizer",
 ]
 
@@ -73,11 +79,7 @@ async def _stream[T](items: Iterable[T]) -> AsyncIterator[T]:
         yield item
 
 
-async def check_parser(
-    parser: Parser[Aggregate],
-    source: object,
-    context: ParseContext | None = None,
-) -> ParseResult:
+async def check_parser(request: ParseRequest) -> ParseResult:
     """Check a `Parser` subclass against the parser contract.
 
     The parser must declare a name, version and `ParserCapabilities`, return
@@ -88,17 +90,17 @@ async def check_parser(
     is lossless.
 
     Args:
-        parser: The parser to check.
-        source: A representative input that produces at least one event.
-        context: The context to parse ``source`` with.
+        request: The parser under check with a representative source that
+            produces at least one event, and the context to parse it with.
 
     Returns:
-        The engine's result for ``source``, for further assertions.
+        The engine's result for the request, for further assertions.
 
     Raises:
         AssertionError: If the parser breaks the contract.
     """
-    _require(isinstance(parser, Parser), "parser must be a Parser")
+    _require(isinstance(request, ParseRequest), "request must be a ParseRequest")
+    parser = request.parser
     _require_name(parser.name, "parser.name")
     _require_name(parser.version, "parser.version")
     capabilities = parser.capabilities
@@ -107,7 +109,7 @@ async def check_parser(
         "parser.capabilities must be a ParserCapabilities",
     )
     engine = ParseEngine()
-    result = await engine.parse(parser, source, context)
+    result = await engine.parse(request)
     _require(isinstance(result, ParseResult), "parse must return a ParseResult")
     _require(result.events, "the sample source must produce at least one event")
     _require(
@@ -116,17 +118,24 @@ async def check_parser(
     )
     if capabilities.deterministic:
         _require(
-            await engine.parse(parser, source, context) == result,
+            await engine.parse(request) == result,
             "a deterministic parser must return equal results for equal input",
         )
     if capabilities.aggregatable:
-        aggregates = await engine.aggregate(parser, result.events)
+        aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
         _require(
             await parser.aggregate(_stream(result.events)) == aggregates,
             "aggregating a synchronous and an asynchronous stream must agree",
         )
         if parser.aggregator.lossless:
-            restored = await engine.materialize(parser, source, aggregates, context)
+            restored = await engine.materialize(
+                MaterializeRequest(
+                    parser=parser,
+                    source=request.source,
+                    aggregates=aggregates,
+                    context=request.context,
+                )
+            )
             _require(
                 restored == result.events,
                 "materialize must rebuild exactly the parsed events",
@@ -136,6 +145,7 @@ async def check_parser(
 
 async def check_aggregator[AggregateT: Aggregate](
     aggregator: Aggregator[AggregateT],
+    *,
     events: Sequence[ParsedEvent],
 ) -> tuple[AggregateT, ...]:
     """Check an `Aggregator` subclass against the aggregation contract.
@@ -177,13 +187,13 @@ async def check_aggregator[AggregateT: Aggregate](
     )
     if aggregator.lossless:
         restored = await aggregator.materialize(
-            aggregates, events if aggregator.requires_source else None
+            aggregates, events=events if aggregator.requires_source else None
         )
         _require(restored == tuple(events), "materialize must rebuild exactly the events")
     return aggregates
 
 
-async def check_codec(codec: AggregateCodec, aggregates: Sequence[Aggregate]) -> str:
+async def check_codec(codec: AggregateCodec, *, aggregates: Sequence[Aggregate]) -> str:
     """Check an `AggregateCodec` subclass against the codec contract.
 
     Encoding then decoding, from text or UTF-8 bytes, must return equal
@@ -248,8 +258,8 @@ async def check_json_codec(codec: JSONCodec) -> None:
 
 async def check_partitioner(
     partitioner: Partitioner,
-    lines: Sequence[str],
     *,
+    lines: Sequence[str],
     capabilities: ParserCapabilities,
     source_id: str | None = "contract",
 ) -> tuple[Partition, ...]:
@@ -318,24 +328,46 @@ async def check_partitioner(
     return partitions
 
 
-def _contract_double(value: int) -> int:
-    return value * 2
+class _ContractParser(Parser):
+    """Module-level parser, so process and cluster workers can unpickle it."""
 
+    @property
+    @override
+    def name(self) -> str:
+        return "contract"
 
-async def _contract_double_async(value: int) -> int:
-    return value * 2
+    @property
+    @override
+    def version(self) -> str:
+        return "1"
 
+    @property
+    @override
+    def capabilities(self) -> ParserCapabilities:
+        return ParserCapabilities(deterministic=True, parallel_safe=True)
 
-def _contract_fail(value: int) -> int:
-    raise ValueError(f"contract failure {value}")
+    @override
+    async def parse(self, source: object, *, context: ParseContext | None = None) -> ParseResult:
+        if source == "fail":
+            raise ValueError("contract failure")
+        return ParseResult(
+            events=(
+                self._with_parser_evidence(
+                    ParsedEvent("contract", attributes={"source": str(source)}), context
+                ),
+            ),
+            parser_name=self.name,
+            parser_version=self.version,
+        )
 
 
 async def check_execution_backend(backend: ExecutionBackend) -> None:
     """Check an `ExecutionBackend` subclass against the execution contract.
 
-    The backend must run synchronous and asynchronous module-level
-    callables, propagate their exceptions, map every item exactly once, and
-    shut down idempotently. The check shuts the backend down at the end.
+    The backend must return the parser's result for a `ParseRequest`,
+    including its context, run concurrent requests independently, propagate
+    the parser's exception, and shut down idempotently. The check shuts the
+    backend down at the end.
 
     Args:
         backend: The backend to check. Process and cluster backends must be
@@ -345,24 +377,72 @@ async def check_execution_backend(backend: ExecutionBackend) -> None:
         AssertionError: If the backend breaks the contract.
     """
     _require(isinstance(backend, ExecutionBackend), "backend must be an ExecutionBackend")
+    parser = _ContractParser()
     async with backend:
-        _require(await backend.run(_contract_double, 21) == 42, "run must return the result")
+        request = ParseRequest(
+            parser=parser, source="x", context=ParseContext(source_id="contract.log")
+        )
         _require(
-            await backend.run(_contract_double_async, 21) == 42,
-            "run must await coroutine functions",
+            await backend.execute(request) == await run_request(request),
+            "execute must return the parser's result for the request",
+        )
+        results = await asyncio.gather(
+            *(backend.execute(ParseRequest(parser=parser, source=str(item))) for item in range(8))
+        )
+        _require(
+            [result.events[0].attributes["source"] for result in results]
+            == [str(item) for item in range(8)],
+            "execute must run concurrent requests independently",
         )
         try:
-            await backend.run(_contract_fail, 1)
+            await backend.execute(ParseRequest(parser=parser, source="fail"))
         except ValueError as error:
-            _require(str(error) == "contract failure 1", "run must propagate the exception")
+            _require(str(error) == "contract failure", "execute must propagate the exception")
         else:
-            raise AssertionError("run must propagate the callable's exception")
-        mapped = [item async for item in backend.map(_contract_double, range(8), max_in_flight=3)]
-        _require(
-            sorted(mapped) == [value * 2 for value in range(8)],
-            "map must return one result per item",
-        )
+            raise AssertionError("execute must propagate the parser's exception")
     await backend.shutdown()
+
+
+async def check_provenance_recorder(recorder: ProvenanceRecorder) -> None:
+    """Check a `ProvenanceRecorder` subclass against the recorder contract.
+
+    The recorder must accept a successful and a failed `ProvenanceRecord`,
+    and flush and close without raising. The check closes the recorder at
+    the end.
+
+    Args:
+        recorder: The recorder to check.
+
+    Raises:
+        AssertionError: If ``recorder`` is not a `ProvenanceRecorder`.
+        Exception: Whatever the recorder raises.
+    """
+    _require(isinstance(recorder, ProvenanceRecorder), "recorder must be a ProvenanceRecorder")
+    parser = _ContractParser()
+    context = ParseContext(source_id="contract.log", correlation_id="contract")
+    moment = datetime.now(UTC)
+    await recorder.record(
+        ProvenanceRecord(
+            parser_name=parser.name,
+            parser_version=parser.version,
+            context=context,
+            started_at=moment,
+            completed_at=moment,
+            result=await parser.parse("x", context=context),
+        )
+    )
+    await recorder.record(
+        ProvenanceRecord(
+            parser_name=parser.name,
+            parser_version=parser.version,
+            context=None,
+            started_at=moment,
+            completed_at=moment,
+            error=ValueError("contract failure"),
+        )
+    )
+    await recorder.flush()
+    await recorder.close()
 
 
 async def check_observability_sink(sink: ObservabilitySink) -> None:
@@ -419,6 +499,7 @@ async def check_language_model(model: LanguageModel) -> str:
 
 async def check_parser_registry(
     registry: ParserRegistry,
+    *,
     parsers: Sequence[Parser[Aggregate]],
 ) -> None:
     """Check a `ParserRegistry` subclass against the registry contract.
@@ -479,7 +560,7 @@ async def check_parser_registry(
 
 
 async def check_tokenizer(
-    tokenizer: Tokenizer, samples: Sequence[str] = ("", "a", "ab cd")
+    tokenizer: Tokenizer, *, samples: Sequence[str] = ("", "a", "ab cd")
 ) -> None:
     """Check a `Tokenizer` subclass against the tokenizer contract.
 
@@ -511,6 +592,7 @@ async def check_tokenizer(
 
 async def check_code_detector(
     detector: CodeDetector,
+    *,
     expected: Mapping[str, str | None],
 ) -> None:
     """Check a `CodeDetector` subclass against the detector contract.
@@ -537,6 +619,7 @@ async def check_code_detector(
 
 async def check_command_output_backend(
     backend: CommandOutputBackend,
+    *,
     command: str,
     output: str,
 ) -> tuple[dict[str, JSONValue], ...]:
@@ -559,12 +642,14 @@ async def check_command_output_backend(
     _require(isinstance(backend, CommandOutputBackend), "backend must be a CommandOutputBackend")
     _require_name(backend.name, "backend.name")
     backend.validate(command)
-    result = await check_parser(CLIOutputParser(command=command, backend=backend), output)
+    result = await check_parser(
+        ParseRequest(parser=CLIOutputParser(command=command, backend=backend), source=output)
+    )
     _require(not result.errors, f"the output must parse without issues: {result.errors}")
     return tuple(event.attributes for event in result.events)
 
 
-def check_pattern(pattern: Pattern, matching: object, other: object) -> PatternMatch:
+def check_pattern(pattern: Pattern, *, matching: object, other: object) -> PatternMatch:
     """Check a `Pattern` subclass against the pattern contract.
 
     The pattern must describe itself, match ``matching`` with the same

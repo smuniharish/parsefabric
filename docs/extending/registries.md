@@ -83,7 +83,8 @@ class LayeredRegistry(ParserRegistry):
 
 async def main() -> None:
     await check_parser_registry(
-        LayeredRegistry(InMemoryParserRegistry()), [ApplicationLogParser(), JSONParser()]
+        LayeredRegistry(InMemoryParserRegistry()),
+        parsers=[ApplicationLogParser(), JSONParser()],
     )
 
     shared = InMemoryParserRegistry()

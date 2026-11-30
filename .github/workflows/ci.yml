@@ -127,11 +127,11 @@ jobs:
           unexpected = [name for name in names if not name.startswith("parsefabric")]
           assert not unexpected, f"unexpected files in the wheel: {unexpected}"
           EOF
-      - name: Verify the core wheel without LangChain
+      - name: Verify the core wheel without optional integrations
         run: |
           uv venv --no-project --python 3.12 "$RUNNER_TEMP/wheel"
           uv pip install --python "$RUNNER_TEMP/wheel" dist/*.whl
-          "$RUNNER_TEMP/wheel/bin/python" -c "import importlib.util, parsefabric; assert importlib.util.find_spec('langchain_core') is None; print(parsefabric.__version__)"
+          "$RUNNER_TEMP/wheel/bin/python" -c "import importlib.util, parsefabric; assert importlib.util.find_spec('langchain_core') is None; assert importlib.util.find_spec('agxai') is None; print(parsefabric.__version__)"
           "$RUNNER_TEMP/wheel/bin/python" parsefabric-skills/skills/parsefabric/scripts/verify_setup.py
           printf 'event=login level=info user=alice\nevent=export level=error\n' > "$RUNNER_TEMP/records.kv"
           "$RUNNER_TEMP/wheel/bin/python" parsefabric-skills/skills/parsefabric-extend/scripts/check_extension.py parser_template:KeyValueParser --path parsefabric-skills/skills/parsefabric-extend/assets --input "$RUNNER_TEMP/records.kv"
@@ -140,6 +140,10 @@ jobs:
         run: |
           uv pip install --python "$RUNNER_TEMP/wheel" "dist/parsefabric-$(uv version --short --color never)-py3-none-any.whl[langchain]"
           "$RUNNER_TEMP/wheel/bin/python" parsefabric-skills/skills/parsefabric/scripts/verify_setup.py --langchain
+      - name: Install the agxai extra and import the provenance adapter
+        run: |
+          uv pip install --python "$RUNNER_TEMP/wheel" "dist/parsefabric-$(uv version --short --color never)-py3-none-any.whl[agxai]"
+          "$RUNNER_TEMP/wheel/bin/python" -c "from parsefabric.integrations.agxai import AgxaiProvenanceRecorder; print(AgxaiProvenanceRecorder.__name__)"
       - name: Install the source distribution
         run: |
           uv venv --no-project --python 3.12 "$RUNNER_TEMP/sdist"

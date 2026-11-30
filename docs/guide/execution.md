@@ -1,29 +1,24 @@
 # Streaming and execution
 
 ParseFabric separates **what** a parser does from **where** it runs. The
-engine streams inputs through a parser with bounded concurrency; execution
-backends run work on the event loop, in threads, in processes or on your own
-infrastructure; and the partitioner splits large documents into pieces that
-parse independently.
+engine streams inputs through a parser with bounded concurrency and hands
+every single parse to its execution backend; the backend decides whether the
+parse runs on the event loop, in a thread, in a process or on your own
+infrastructure. The partitioner splits large documents into pieces that parse
+independently.
 
 <figure class="diagram" markdown="span">
-  ![Inputs are parsed one by one with parse_iter, concurrently with parse_async_iter, or split with LinePartitioner and mapped over an execution backend: asyncio, threads, processes or your own backend such as Celery; partition results are re-based and aggregated.](../assets/diagrams/execution.png){ width="769" }
-  <figcaption>Choose how to run parsing based on the shape of your input.</figcaption>
+  ![parse_stream and parse_batch read ParseInput items with at most max_concurrency parses in flight; the engine applies its timeout and hands each ParseRequest to backend.execute, which runs it on the event loop, in threads, in processes, on any executor or on your own backend such as Celery; LinePartitioner splits large documents whose results are re-based and aggregated.](../assets/diagrams/execution.png){ width="487" }
+  <figcaption>The engine owns concurrency, timeouts and events; the backend
+  only decides where each parse runs.</figcaption>
 </figure>
 
 ## Stream inputs
 
-The engine accepts any iterable or async iterable of inputs:
-
-| Method | Concurrency | Result order |
-| --- | --- | --- |
-| `parse_iter` | One input at a time | Input order |
-| `parse_async_iter` | Up to `max_concurrency` inputs at once | Completion order |
-| `parse_many` | One input at a time, for a finite batch | Input order, returned as a tuple |
-
-All three accept `context` and `continue_on_error`. With
-`continue_on_error=True`, a failing input yields a result with a
-`ParseIssue` instead of ending the stream:
+`parse_stream` and `parse_batch` take a `BatchParseRequest`: one parser and
+`ParseInput` items from any iterable or async iterable. See
+[Batches and streams](parsing.md#batches-and-streams) for ordering and
+`continue_on_error`.
 
 ```python
 --8<--
@@ -37,42 +32,36 @@ Output:
 --8<-- "examples/expected/streaming.txt"
 ```
 
-Concurrency above 1 requires a parser whose capabilities declare
-`parallel_safe`; otherwise `parse_async_iter` raises `CapabilityError`.
-Inputs are consumed lazily, so at most `max_concurrency` inputs are in memory
-at once. Closing or cancelling the iterator cancels the outstanding parses.
+Concurrency is bounded and back-pressured. The engine reads the next input
+only when fewer than `max_concurrency` parses are in flight, so at most that
+many inputs are in memory, and a slow consumer of `parse_stream` slows the
+producer. Concurrency above 1 requires a parser whose capabilities declare
+`parallel_safe`; otherwise building the request raises `CapabilityError`.
+Closing or cancelling the iterator cancels the outstanding parses.
 
-## Execution backends
+## Choose a backend
 
-Backends decide where work runs. They are asynchronous context managers that
-release their resources on exit, and every backend offers the same two
-operations:
+The engine runs every parse with `await backend.execute(request)`. Pass the
+backend once, when you build the engine:
 
-- `await backend.run(function, *args, **kwargs)` runs one callable and
-  returns its result, awaiting it when the callable is asynchronous.
-- `backend.map(function, items, max_in_flight=n)` applies a callable to every
-  item with at most `n` calls outstanding, yielding results in completion
-  order. The first failure is raised and the remaining calls are cancelled.
-
-| Backend | Runs work | Use it for |
-| --- | --- | --- |
-| `AsyncExecutionBackend` | On the event loop | Asynchronous, I/O-bound parsers |
-| `ThreadExecutionBackend` | In a thread pool | Blocking I/O and libraries that release the GIL |
-| `ProcessExecutionBackend` | In a spawn-based process pool | CPU-heavy parsing; callables, arguments and results must be picklable |
+<!-- docs-test: skip -->
+```python
+async with ThreadExecutionBackend(max_workers=4) as backend:
+    engine = ParseEngine(backend=backend, timeout=30)
+    results = await engine.parse_batch(request)
+```
 
 Parsers are independent of backends: the same parser runs on all of them and
-produces identical results. To run work somewhere else, such as a task queue,
-subclass `ExecutionBackend` and implement `run` and `shutdown`; `map` is
-built on `run`. See [Execution backends](../extending/execution-backends.md). To use any `concurrent.futures.Executor`, such as a custom or
-distributed pool, pass it to `ExecutorBackend`, which the thread and process
-backends are built on.
+produces identical results. Pick the backend from what the parser spends its
+time on:
 
-When a thread or process worker receives an asynchronous callable, it runs it
-on an event loop that the worker creates once and reuses for later calls, so
-clients bound to a loop stay usable across calls. `shutdown` cancels queued
-work, waits for running work and closes those loops. Pass
-`shutdown_timeout=` to bound the wait: `shutdown` then raises `TimeoutError`
-while the pool finishes in the background.
+| Parser workload | Backend | Notes |
+| --- | --- | --- |
+| Awaits I/O, or does light work | `AsyncExecutionBackend` | The default. Runs on the caller's event loop; cancellation and timeouts interrupt the parse at its next `await` |
+| Blocks on synchronous I/O, or calls libraries that release the GIL | `ThreadExecutionBackend(max_workers=...)` | Keeps the event loop responsive; context variables of the caller are visible in the worker |
+| CPU-bound parsing | `ProcessExecutionBackend(max_workers=...)` | True parallelism in spawn-based worker processes; requests must be picklable |
+| Runs on an executor you already have | `ExecutorBackend(executor)` | Any `concurrent.futures.Executor`; the backend takes ownership of it |
+| Runs on a task queue, a cluster or a remote service | Your own `ExecutionBackend` subclass | Implement `execute` and `shutdown`; see [Execution backends](../extending/execution-backends.md) |
 
 ```python
 --8<--
@@ -86,14 +75,162 @@ Output:
 --8<-- "examples/expected/execution_backends.txt"
 ```
 
+Backends are asynchronous context managers: leaving the `async with` block
+calls `shutdown`. The application owns the backend and its lifetime, so one
+backend can serve several engines.
+
+### Threads
+
+`ThreadExecutionBackend(max_workers=None, shutdown_timeout=None)` runs each
+parse on a worker thread. Every worker creates one event loop and reuses it
+for later parses, so clients bound to a loop stay usable across calls, and
+the caller's context variables are copied into the worker. Parsers that hold
+the GIL for CPU-bound work gain no parallelism on threads.
+
+### Processes
+
+`ProcessExecutionBackend(max_workers=None, shutdown_timeout=None)` runs each
+parse in a worker process started with the `spawn` method on every platform,
+so workers never inherit the parent's threads or locks. The backend pickles
+the whole `ParseRequest` once in the parent and the worker unpickles it, so:
+
+- the parser, the source and the context must be picklable;
+- the parser class must be importable by the worker: define it at module
+  level in an importable module, not inside a function or in a notebook
+  cell or `__main__` script that the worker cannot import;
+- parsers that hold live resources, such as network clients or language
+  models, belong on the async or thread backend instead.
+
+A request that cannot be pickled raises `ExecutionError` before anything is
+submitted:
+
+```python
+import asyncio
+
+from parsefabric import ExecutionError, ParseEngine, ParseRequest
+from parsefabric.builtins import ApplicationLogParser
+from parsefabric.execution import ProcessExecutionBackend
+
+
+async def main() -> None:
+    async with ProcessExecutionBackend(max_workers=1) as backend:
+        engine = ParseEngine(backend=backend)
+        source = (line for line in ["db timeout"])  # generators cannot be pickled
+        try:
+            await engine.parse(ParseRequest(parser=ApplicationLogParser(), source=source))
+        except ExecutionError as error:
+            print(type(error).__name__, "-", type(error.__cause__).__name__)
+
+
+asyncio.run(main())
+```
+
+Output:
+
+```text
+ExecutionError - TypeError
+```
+
+The built-in parsers are picklable. Each worker process reuses one event
+loop. A process pool is not a security sandbox; see
+[Security](../operations/security.md).
+
+### Any executor
+
+`ExecutorBackend(executor, shutdown_timeout=None)` runs parses on any
+`concurrent.futures.Executor`, such as a custom or distributed pool; the
+thread and process backends are built on it. A `ThreadPoolExecutor` receives
+the request itself; every other executor receives the request pickled once
+by the backend, with the same picklability rules as the process backend.
+The backend takes ownership of the executor: its `shutdown` shuts the
+executor down.
+
+## Timeouts
+
+`ParseEngine(timeout=seconds)` bounds every parse the engine runs, through
+`parse`, `parse_stream`, `parse_batch` and the verification parse of
+`materialize`. The timeout covers the whole wait, **including the time the
+request spends queued** in a busy thread or process pool, and a parse that
+outlasts it raises `TimeoutError`. In a batch with `continue_on_error=True`
+the timeout becomes a `ParseIssue` for that input and the batch carries on:
+
+```python
+import asyncio
+
+from parsefabric import (
+    BatchParseRequest,
+    ParseEngine,
+    ParseInput,
+    ParseResult,
+    SemanticParser,
+)
+
+
+class SlowService(SemanticParser):
+    """Stands in for a parser that awaits a slow service."""
+
+    async def parse(self, source, *, context=None):
+        await asyncio.sleep(float(source))
+        return ParseResult()
+
+
+async def main() -> None:
+    engine = ParseEngine(timeout=0.05)
+    request = BatchParseRequest(
+        parser=SlowService(name="slow-service"),
+        inputs=[ParseInput("0"), ParseInput("10")],
+        continue_on_error=True,
+    )
+    for result in await engine.parse_batch(request):
+        print([issue.error_type for issue in result.errors])
+
+
+asyncio.run(main())
+```
+
+Output:
+
+```text
+[]
+['TimeoutError']
+```
+
+On `AsyncExecutionBackend` the timeout cancels the parse at its next
+`await`. A parse already running in a thread or a process **keeps running**
+after the timeout: Python cannot interrupt it, so the engine only stops
+waiting for it, and the worker stays busy until the parse finishes.
+
+## Cancellation
+
+Cancelling the task that awaits a parse, or closing a `parse_stream`
+iterator, cancels the outstanding parses:
+
+- a request still **queued** in a thread or process pool is cancelled and
+  never runs;
+- a request already **running** in a thread or process is not killed: the
+  engine stops waiting for it and it runs to completion;
+- on `AsyncExecutionBackend` the parse is cancelled at its next `await`.
+
+Cancellation always propagates; `continue_on_error` never turns it into an
+issue.
+
+## Shutdown
+
+`await backend.shutdown()` releases the backend's resources and does nothing
+when called again. The thread, process and executor backends cancel queued
+work, wait for running work and close their worker event loops; after
+shutdown, `execute` raises `RuntimeError`. Pass `shutdown_timeout=` to bound
+the wait: `shutdown` then raises `TimeoutError` while the pool finishes in
+the background.
+
 !!! warning "Cancellation stops waiting, not running work"
 
-    Cancelling a thread or process call stops awaiting it, but Python cannot
-    interrupt work that has already started; shutdown waits for it to finish,
-    up to `shutdown_timeout` seconds when set.
-    If a process worker dies, the pool raises `BrokenProcessPool` and refuses
-    further work: shut the backend down and create a new one. Backends never
-    retry work on their own. See [Failure handling](../operations/failure-handling.md).
+    Neither a timeout nor cancellation interrupts work that already started
+    in a thread or a process; shutdown waits for it, up to
+    `shutdown_timeout` seconds when set. If a process worker dies, the pool
+    raises `BrokenProcessPool` and refuses further work: shut the backend
+    down and create a new one. Backends never retry work on their own. See
+    [Failure handling](../operations/failure-handling.md).
 
 ## Partition large documents
 

@@ -10,16 +10,17 @@ backend and the machine, so measure the workload you care about.
 
 | Workload | Approach |
 | --- | --- |
-| Many small inputs, such as lines from a queue | `ParseEngine.parse_async_iter` with `max_concurrency` |
-| I/O-bound parsers, such as `AsyncParser` subclasses | The event loop: `parse_async_iter` or `AsyncExecutionBackend` |
-| Blocking libraries that release the GIL | `ThreadExecutionBackend` |
-| Large documents and CPU-heavy parsing | `LinePartitioner` with `ProcessExecutionBackend` |
+| Many small inputs, such as lines from a queue | `ParseEngine.parse_stream` with `max_concurrency` |
+| I/O-bound parsers that await services | The event loop: the default `AsyncExecutionBackend` with `max_concurrency` above 1 |
+| Blocking libraries that release the GIL | `ParseEngine(backend=ThreadExecutionBackend())` |
+| Large documents and CPU-heavy parsing | `LinePartitioner` with `ParseEngine(backend=ProcessExecutionBackend())` |
 | Very large or continuous volumes | Your own backend on a cluster; see [Distributed runtimes](../integrations/distributed-runtimes.md) |
 
 ## Tune
 
-- **Bound work in flight.** `max_concurrency` and `max_in_flight` limit memory
-  as well as parallelism. Start near the number of cores for CPU-bound work
+- **Bound work in flight.** `max_concurrency` limits memory as well as
+  parallelism, and the backend's `max_workers` limits how many parses run at
+  once. Start near the number of cores for CPU-bound work
   and raise it for I/O-bound work.
 - **Size partitions.** Larger partitions amortize scheduling and pickling
   overhead; smaller ones bound memory per worker and balance load. The
@@ -43,15 +44,14 @@ backend and the machine, so measure the workload you care about.
 | Operation | Holds in memory |
 | --- | --- |
 | `parse` | One input and its result |
-| `parse_many` | Every input's result, returned together |
-| `parse_async_iter` | At most `max_concurrency` inputs and their results; results are yielded as they finish |
-| `ExecutionBackend.map` | At most `max_in_flight` calls |
+| `parse_batch` | Every input's result, returned together |
+| `parse_stream` | At most `max_concurrency` inputs and their results; results are yielded as they finish |
 | `aggregate` with `EvidenceAggregator` | One entry per distinct message and its positions; retained events only for parsers that cannot be re-parsed |
 | `aggregate` with `RoutingAggregator` | The events of one document, grouped by route, until each route's aggregator runs |
 | `EventAccumulator` | One count and time range per group |
 | `materialize` | The re-parsed events of one document |
 
-Use `parse_async_iter` instead of `parse_many` for unbounded streams, and
+Use `parse_stream` instead of `parse_batch` for unbounded streams, and
 `EventAccumulator` when you only need counts across many documents.
 
 ## Measure

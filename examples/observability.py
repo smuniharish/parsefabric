@@ -19,7 +19,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
 
-from parsefabric import ParseContext, ParseEngine
+from parsefabric import AggregateRequest, ParseContext, ParseEngine, ParseRequest
 from parsefabric.builtins import ApplicationLogParser
 from parsefabric.observability import (
     LoggingObservabilitySink,
@@ -40,18 +40,19 @@ async def main() -> None:
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
-    engine = ParseEngine(OpenTelemetryObservabilitySink(provider.get_tracer("shop")))
+    engine = ParseEngine(sink=OpenTelemetryObservabilitySink(provider.get_tracer("shop")))
     parser = ApplicationLogParser()
     context = ParseContext(source_id="shop.log")
-    result = await engine.parse(parser, LOG, context)
-    await engine.aggregate(parser, result.events)
+    request = ParseRequest(parser=parser, source=LOG, context=context)
+    result = await engine.parse(request)
+    await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     print("spans:")
     for span in exporter.get_finished_spans():
         print(f"  {span.name}: {[event.name for event in span.events]}")
 
     structlog.configure(processors=[render], logger_factory=structlog.PrintLoggerFactory())
     print("structured log records:")
-    await ParseEngine(LoggingObservabilitySink()).parse(parser, LOG, context)
+    await ParseEngine(sink=LoggingObservabilitySink()).parse(request)
 
 
 if __name__ == "__main__":

@@ -20,7 +20,6 @@ import parsefabric
         ("parser", "base", "Parser"),
         ("parser", "deterministic", "DeterministicParser"),
         ("parser", "semantic", "SemanticParser"),
-        ("parser", "async_parser", "AsyncParser"),
         ("patterns", "base", "Pattern"),
         ("patterns", "match", "PatternMatch"),
         ("patterns", "regex", "RegexPattern"),
@@ -37,6 +36,7 @@ import parsefabric
         ("execution", "async_backend", "AsyncExecutionBackend"),
         ("execution", "thread_backend", "ThreadExecutionBackend"),
         ("execution", "process_backend", "ProcessExecutionBackend"),
+        ("execution", "_executor", "ExecutorBackend"),
     ],
 )
 def test_public_import_matches_implementation(package: str, module: str, symbol: str) -> None:
@@ -70,12 +70,12 @@ PUBLIC_MODULES = {
     "execution.process_backend",
     "execution.thread_backend",
     "integrations",
+    "integrations.agxai",
     "integrations.langchain",
     "llm",
     "models",
     "observability",
     "parser",
-    "parser.async_parser",
     "parser.base",
     "parser.deterministic",
     "parser.semantic",
@@ -87,7 +87,9 @@ PUBLIC_MODULES = {
     "patterns.predicate",
     "patterns.regex",
     "patterns.structured",
+    "provenance",
     "registry",
+    "requests",
     "serialization",
     "summarization",
     "testing",
@@ -105,11 +107,32 @@ def test_public_module_set_is_exact() -> None:
 
 def test_core_never_imports_an_agent_framework() -> None:
     script = (
-        "import sys, parsefabric, parsefabric.summarization, parsefabric.llm;"
+        "import sys, parsefabric, parsefabric.summarization, parsefabric.llm,"
+        " parsefabric.engine, parsefabric.provenance, parsefabric.requests,"
+        " parsefabric.execution, parsefabric.integrations;"
         "assert not [m for m in sys.modules if m.split('.')[0] in "
-        "{'langchain', 'langchain_core', 'langgraph', 'openai'}], sorted(sys.modules)"
+        "{'agxai', 'langchain', 'langchain_core', 'langgraph', 'openai'}], sorted(sys.modules)"
     )
     subprocess.run([sys.executable, "-c", script], check=True)
+
+
+def test_root_exports_the_request_and_provenance_api() -> None:
+    expected = {
+        "AggregateRequest",
+        "BatchParseRequest",
+        "ExecutionError",
+        "MaterializeRequest",
+        "MergeRequest",
+        "ParseInput",
+        "ParseRequest",
+        "ProvenanceError",
+        "ProvenanceRecord",
+        "ProvenanceRecorder",
+    }
+    assert expected <= set(parsefabric.__all__)
+    assert all(hasattr(parsefabric, name) for name in parsefabric.__all__)
+    assert "AsyncParser" not in parsefabric.__all__
+    assert not hasattr(parsefabric, "AsyncParser")
 
 
 def test_extension_points_are_abstract_base_classes_not_protocols() -> None:
@@ -151,5 +174,9 @@ def test_distribution_metadata_matches_declared_dependencies() -> None:
         "tree-sitter-language-pack",
         "typing-extensions",
     }
-    assert extras == {"langchain": {"langchain-core"}, "all": {"parsefabric"}}
+    assert extras == {
+        "agxai": {"agxai"},
+        "langchain": {"langchain-core"},
+        "all": {"parsefabric"},
+    }
     assert metadata["Version"] == parsefabric.__version__

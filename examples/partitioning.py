@@ -7,7 +7,17 @@ import asyncio
 from collections.abc import Iterable
 from dataclasses import replace
 
-from parsefabric import ParseContext, ParsedEvent, ParseEngine, ParseResult
+from parsefabric import (
+    AggregateRequest,
+    BatchParseRequest,
+    MaterializeRequest,
+    ParseContext,
+    ParsedEvent,
+    ParseEngine,
+    ParseInput,
+    ParseRequest,
+    ParseResult,
+)
 from parsefabric.builtins import ApplicationLogParser
 from parsefabric.execution import ProcessExecutionBackend
 from parsefabric.partitioning import LinePartitioner, Partition
@@ -15,20 +25,30 @@ from parsefabric.partitioning import LinePartitioner, Partition
 SOURCE_ID = "application.log"
 
 
-async def parse_partition(partition: Partition) -> tuple[int, ParseResult]:
-    """Parse one partition in a worker process; offsets stay document-relative."""
-    context = ParseContext(source_id=partition.source_id, source_offset=partition.start_offset)
-    result = await ApplicationLogParser().parse(partition.content, context)
-    return partition.start_line, result
+def partition_input(partition: Partition) -> ParseInput:
+    """Describe one partition; offsets stay document-relative."""
+    return ParseInput(
+        partition.content,
+        ParseContext(
+            source_id=partition.source_id,
+            partition_id=partition.partition_id,
+            source_offset=partition.start_offset,
+        ),
+    )
 
 
-def rebase(start_line: int, result: ParseResult) -> list[ParsedEvent]:
-    """Turn partition-relative line numbers into document line numbers."""
+def rebase(partition: Partition, result: ParseResult) -> list[ParsedEvent]:
+    """Turn partition-relative line numbers into document line numbers.
+
+    The partition identifier is dropped so that the events compare equal to
+    a whole-document parse.
+    """
     return [
         event.with_evidence(
             replace(
                 event.evidence,
-                line_number=start_line + (event.evidence.line_number or 1) - 1,
+                line_number=partition.start_line + (event.evidence.line_number or 1) - 1,
+                partition_id=None,
             )
         )
         for event in result.events
@@ -45,23 +65,30 @@ async def parse_partitioned(lines: Iterable[str]) -> tuple[int, list[ParsedEvent
         )
     ]
     async with ProcessExecutionBackend(max_workers=2) as backend:
-        completed = [
-            item async for item in backend.map(parse_partition, partitions, max_in_flight=4)
-        ]
+        results = await ParseEngine(backend=backend).parse_batch(
+            BatchParseRequest(
+                parser=parser,
+                inputs=[partition_input(partition) for partition in partitions],
+                max_concurrency=4,
+            )
+        )
     events = [
         event
-        for start_line, result in sorted(completed, key=lambda item: item[0])
-        for event in rebase(start_line, result)
+        for partition, result in zip(partitions, results, strict=True)
+        for event in rebase(partition, result)
     ]
 
     source = "".join(partition.content for partition in partitions)
     engine = ParseEngine()
     context = ParseContext(source_id=SOURCE_ID)
-    whole = await engine.parse(parser, source, context)
+    whole = await engine.parse(ParseRequest(parser=parser, source=source, context=context))
     if tuple(events) != whole.events:
         raise RuntimeError("partitioned events differ from whole-document parsing")
-    aggregates = await engine.aggregate(parser, events)
-    if await engine.materialize(parser, source, aggregates, context) != whole.events:
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=events))
+    restored = await engine.materialize(
+        MaterializeRequest(parser=parser, source=source, aggregates=aggregates, context=context)
+    )
+    if restored != whole.events:
         raise RuntimeError("aggregates do not rebuild the events")
     return len(partitions), events
 

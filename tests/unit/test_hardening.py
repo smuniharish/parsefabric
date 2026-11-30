@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import time
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
@@ -24,11 +23,6 @@ from parsefabric.errors import (
     ParseIssue,
     RegistryError,
 )
-from parsefabric.execution import (
-    AsyncExecutionBackend,
-    ProcessExecutionBackend,
-    ThreadExecutionBackend,
-)
 from parsefabric.models import Evidence, PatternStatistic
 from parsefabric.observability import LifecycleEvent, _nanoseconds
 from parsefabric.parser import DeterministicParser
@@ -40,14 +34,7 @@ from parsefabric.patterns import (
     StructuredPattern,
 )
 from parsefabric.registry import InMemoryParserRegistry
-
-
-class Doubler:
-    """Picklable callable object with an asynchronous ``__call__``."""
-
-    async def __call__(self, value: int) -> int:
-        await asyncio.sleep(0)
-        return value * 2
+from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
 
 
 def _record_parser() -> DeterministicParser:
@@ -112,10 +99,12 @@ async def test_materialize_accepts_aggregates_in_any_order() -> None:
     parser = ApplicationLogParser()
     engine = ParseEngine()
     source = "ERROR database timeout\nWARN slow disk\nretry attempt 2"
-    result = await engine.parse(parser, source)
-    aggregates = await engine.aggregate(parser, result.events)
+    result = await engine.parse(ParseRequest(parser=parser, source=source))
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     assert len(aggregates) > 2
-    restored = await engine.materialize(parser, source, tuple(reversed(aggregates)))
+    restored = await engine.materialize(
+        MaterializeRequest(parser=parser, source=source, aggregates=tuple(reversed(aggregates)))
+    )
     assert restored == result.events
 
 
@@ -129,27 +118,6 @@ def test_partitioner_limits_are_read_only_and_validated() -> None:
         with pytest.raises(ValueError, match="max_lines"):
             # pyrefly: ignore[bad-argument-type]
             LinePartitioner(max_lines=value)
-
-
-@pytest.mark.parametrize("backend_type", [AsyncExecutionBackend, ThreadExecutionBackend])
-async def test_backends_await_results_of_async_callable_objects(
-    backend_type: Any,
-) -> None:
-    async with backend_type() as backend:
-        assert await backend.run(Doubler(), 21) == 42
-
-
-async def test_process_backend_awaits_async_callable_objects() -> None:
-    async with ProcessExecutionBackend(max_workers=1) as backend:
-        assert await backend.run(Doubler(), 4) == 8
-
-
-@pytest.mark.parametrize("workers", [0, -1, True, 1.5])
-def test_pool_backends_validate_worker_counts(workers: Any) -> None:
-    with pytest.raises(ValueError, match="max_workers"):
-        ThreadExecutionBackend(max_workers=workers)
-    with pytest.raises(ValueError, match="max_workers"):
-        ProcessExecutionBackend(max_workers=workers)
 
 
 @pytest.mark.parametrize(
@@ -373,7 +341,9 @@ def test_deterministic_parser_validates_its_configuration() -> None:
 
 async def test_traceback_event_spans_the_whole_input() -> None:
     source = 'Traceback (most recent call last):\n  File "a.py", line 1, in f\nKeyError: 1\n'
-    (event,) = (await PythonTracebackParser().parse(source, ParseContext(source_offset=7))).events
+    (event,) = (
+        await PythonTracebackParser().parse(source, context=ParseContext(source_offset=7))
+    ).events
     evidence = event.evidence
     assert (evidence.start_offset, evidence.end_offset, evidence.line_number) == (
         7,

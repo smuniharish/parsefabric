@@ -10,13 +10,16 @@ metrics.
 
 - Checking the installation first with `scripts/verify_setup.py`.
 - Choosing a built-in parser, adding patterns, and routing mixed documents.
-- Parsing with `ParseEngine`, collecting errors with `continue_on_error`, and
-  keeping line and byte-span evidence.
+- Parsing with `ParseEngine` and request objects, collecting errors with
+  `continue_on_error` in `parse_batch` and `parse_stream`, and keeping line
+  and byte-span evidence.
 - Aggregating one source at a time, serializing, and proving that
   `materialize` rebuilds every event.
 - Streaming, partitioning and execution backends for large inputs and
   clusters.
 - OpenTelemetry and structlog sinks, and checked language-model summaries.
+- Provenance records, strict provenance, and the agxai adapter with
+  application-owned stores, observability providers and plugins.
 - Diagnosing an `IntegrityError`, missing events or wrong line numbers.
 
 ## Files
@@ -28,6 +31,7 @@ metrics.
 | [`references/storage.md`](https://github.com/smuniharish/parsefabric/blob/main/parsefabric-skills/skills/parsefabric/references/storage.md) | Storing and rebuilding events. |
 | [`references/execution.md`](https://github.com/smuniharish/parsefabric/blob/main/parsefabric-skills/skills/parsefabric/references/execution.md) | Streaming, partitioning or distributing work. |
 | [`references/observability.md`](https://github.com/smuniharish/parsefabric/blob/main/parsefabric-skills/skills/parsefabric/references/observability.md) | Sending lifecycle events to telemetry. |
+| [`references/provenance.md`](https://github.com/smuniharish/parsefabric/blob/main/parsefabric-skills/skills/parsefabric/references/provenance.md) | Recording lineage, or sending parses to agxai. |
 | [`references/summaries.md`](https://github.com/smuniharish/parsefabric/blob/main/parsefabric-skills/skills/parsefabric/references/summaries.md) | Summarizing evidence with a language model. |
 | [`references/troubleshooting.md`](https://github.com/smuniharish/parsefabric/blob/main/parsefabric-skills/skills/parsefabric/references/troubleshooting.md) | Something fails or looks wrong. |
 | [`scripts/verify_setup.py`](https://github.com/smuniharish/parsefabric/blob/main/parsefabric-skills/skills/parsefabric/scripts/verify_setup.py) | Before changing code: checks versions, then parses, stores and rebuilds a sample offline. |
@@ -38,6 +42,7 @@ metrics.
 ```bash
 python scripts/verify_setup.py              # human-readable
 python scripts/verify_setup.py --langchain  # also require the LangChain integration
+python scripts/verify_setup.py --agxai      # also require the agxai integration
 python scripts/verify_setup.py --json       # machine-readable
 ```
 

@@ -10,17 +10,19 @@ guide is
 ```python
 engine = ParseEngine()
 context = ParseContext(source_id="checkout.log")
-result = await engine.parse(parser, source, context)
+result = await engine.parse(ParseRequest(parser=parser, source=source, context=context))
 
-aggregates = await engine.aggregate(parser, result.events)  # one document
+aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
 stored = await engine.serialize(aggregates)  # str; indent=2 to read
 loaded = await engine.deserialize(stored)  # strict validation
-events = await engine.materialize(parser, source, loaded, context)
+events = await engine.materialize(
+    MaterializeRequest(parser=parser, source=source, aggregates=loaded, context=context)
+)
 assert events == result.events
 ```
 
 - `aggregate` takes the events of **one source document**, in source order.
-- `merge_aggregates(parser, partials)` combines aggregates of **different**
+- `merge_aggregates(MergeRequest(parser=parser, aggregates=partials))` combines aggregates of **different**
   documents. Aggregates of the same source, event type and parser raise
   `CapabilityError`: a checksummed document cannot be split and merged.
 - `serialize` uses the engine's `AggregateCodec`; the default `EvidenceCodec`
@@ -69,7 +71,7 @@ unbounded stream in bounded memory.
 ```python
 from parsefabric import measure_compression
 
-metrics = await measure_compression(source, stored)
+metrics = await measure_compression(source, output=stored)
 print(metrics.reduction_percent)
 ```
 

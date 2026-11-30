@@ -1,8 +1,9 @@
 flowchart TB
-    source["Source text and ParseContext"] --> parse["parser.parse()"]
-    parse --> events["Events with type, attributes, severity,<br/>line, byte span and pattern"]
-    parse -. "failure with continue_on_error" .-> issue["ParseIssue<br/>recorded, not raised"]
+    source["ParseRequest<br/>parser, source and ParseContext"] --> backend["backend.execute(request)<br/>runs parser.parse()"]
+    backend --> events["Events with type, attributes, severity,<br/>line, byte span and pattern"]
+    backend -. "failure in a batch with continue_on_error" .-> issue["ParseIssue<br/>recorded, not raised"]
     events --> enrich["Engine fills missing source, parser,<br/>version, partition and correlation"]
     enrich --> result["ParseResult"]
     issue --> result
+    result -. "optional" .-> record["ProvenanceRecord<br/>to the configured recorder"]
     result --> consumer["Your code: store, alert, aggregate"]

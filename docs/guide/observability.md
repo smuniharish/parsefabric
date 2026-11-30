@@ -21,7 +21,6 @@ sink, events are discarded.
 | `ParseCancelled` | `ParseEngine` | |
 | `AggregationStarted`, `AggregationCompleted`, `AggregationFailed`, `AggregationCancelled` | `ParseEngine.aggregate` and `merge_aggregates` | `aggregate_count` or `error_type` |
 | `MaterializeStarted`, `MaterializeCompleted`, `MaterializeFailed`, `MaterializeCancelled` | `ParseEngine.materialize` | `event_count` or `error_type` |
-| `ExecutionSubmitted`, `ExecutionStarted`, `ExecutionCompleted`, `ExecutionFailed`, `ExecutionCancelled` | Execution backends | `error_type` on failure |
 | `PartitionCreated` | `LinePartitioner` | `line_count`, `byte_count` |
 
 Every event also records its time (`occurred_at`) and, where it applies, the
@@ -37,8 +36,7 @@ Every event also records its time (`occurred_at`) and, where it applies, the
 | `OpenTelemetryObservabilitySink` | OpenTelemetry spans and span events |
 
 The OpenTelemetry sink opens a span for each operation (`parsefabric.parse`,
-`parsefabric.execution`, `parsefabric.aggregation` and
-`parsefabric.materialize`), nested under the innermost open operation of the
+`parsefabric.aggregation` and `parsefabric.materialize`), nested under the innermost open operation of the
 same task, and records the lifecycle events as span events. Failures set the
 span status to `ERROR`. Span attributes are prefixed with `parsefabric.`, such
 as `parsefabric.parser.name` and `parsefabric.event_count`.
@@ -76,7 +74,7 @@ provider = TracerProvider(resource=Resource.create({"service.name": "log-ingest"
 provider.add_span_processor(
     BatchSpanProcessor(OTLPSpanExporter(endpoint="http://localhost:4318/v1/traces"))
 )
-engine = ParseEngine(OpenTelemetryObservabilitySink(provider.get_tracer("log-ingest")))
+engine = ParseEngine(sink=OpenTelemetryObservabilitySink(provider.get_tracer("log-ingest")))
 ```
 
 Call `provider.shutdown()` when the application exits so that buffered spans

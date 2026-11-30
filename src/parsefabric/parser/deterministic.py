@@ -151,6 +151,7 @@ class DeterministicParser(Parser[AggregateT_co]):
     async def parse(
         self,
         source: object,
+        *,
         context: ParseContext | None = None,
     ) -> ParseResult:
         """Match every line of a text document against the patterns.

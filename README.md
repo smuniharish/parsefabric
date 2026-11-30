@@ -39,8 +39,12 @@ original events on demand.
   backends, partitioning of large documents, and your own backends for
   clusters.
 - **Observable.** Lifecycle events for OpenTelemetry and structlog.
+- **Provenance.** Optionally record which parser produced which events from
+  which source, through a small recorder contract or the
+  [agxai](https://pypi.org/project/agxai/) adapter.
 - **Replace any part.** Aggregators, codecs, partitioners, execution
-  backends, sinks, language models, tokenizers and more are abstract base
+  backends, sinks, provenance recorders, language models, tokenizers and more
+  are abstract base
   classes with defaults. Subclass one, pass it in, and verify it with the
   contract checks in `parsefabric.testing`.
 - **Checked summaries.** Optional language-model reports over aggregates,
@@ -52,14 +56,32 @@ original events on demand.
 pip install parsefabric
 ```
 
+Optional extras add integrations:
+
+```bash
+pip install "parsefabric[langchain]"  # LangChain and LangGraph tools and runnables
+pip install "parsefabric[agxai]"      # provenance recorded with agxai
+pip install "parsefabric[all]"        # every integration
+```
+
 ParseFabric supports Python 3.12, 3.13, 3.14 and 3.15 on Linux, macOS and Windows.
+
+Every engine operation takes one request object, such as `ParseRequest` or
+`BatchParseRequest`. Coming from 1.x? See
+[Upgrading to 2.0](https://parsefabric.readthedocs.io/en/latest/upgrading/).
 
 ## Quick example
 
 ```python
 import asyncio
 
-from parsefabric import ParseContext, ParseEngine
+from parsefabric import (
+    AggregateRequest,
+    MaterializeRequest,
+    ParseContext,
+    ParseEngine,
+    ParseRequest,
+)
 from parsefabric.builtins import ApplicationLogParser
 
 LOG = """\
@@ -74,7 +96,7 @@ async def main() -> None:
     parser = ApplicationLogParser()
     context = ParseContext(source_id="checkout.log")
 
-    result = await engine.parse(parser, LOG, context)
+    result = await engine.parse(ParseRequest(parser=parser, source=LOG, context=context))
     for event in result.events:
         evidence = event.evidence
         print(
@@ -82,9 +104,16 @@ async def main() -> None:
             f"bytes {evidence.start_offset}-{evidence.end_offset}"
         )
 
-    aggregates = await engine.aggregate(parser, result.events)
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     stored = await engine.serialize(aggregates)
-    restored = await engine.materialize(parser, LOG, await engine.deserialize(stored), context)
+    restored = await engine.materialize(
+        MaterializeRequest(
+            parser=parser,
+            source=LOG,
+            aggregates=await engine.deserialize(stored),
+            context=context,
+        )
+    )
     print("rebuilt exactly:", restored == result.events)
 
 
@@ -106,7 +135,7 @@ rebuilt exactly: True
 ```python
 import asyncio
 
-from parsefabric import ParseEngine
+from parsefabric import ParseEngine, ParseRequest
 from parsefabric.builtins import JSONParser, MixedContentParser, TimestampedLogParser
 from parsefabric.patterns import RegexPattern
 
@@ -127,7 +156,7 @@ def retry(order):
 
 
 async def main() -> None:
-    result = await ParseEngine().parse(parser, NOTE)
+    result = await ParseEngine().parse(ParseRequest(parser=parser, source=NOTE))
     for event in result.events:
         print(event.evidence.line_number, event.event_type, event.evidence.parser_name)
 
@@ -143,6 +172,44 @@ Output:
 3 other mixed-content
 4 code mixed-content
 5 code mixed-content
+```
+
+## Batches and streams
+
+```python
+import asyncio
+
+from parsefabric import BatchParseRequest, ParseContext, ParseEngine, ParseInput
+from parsefabric.builtins import ApplicationLogParser
+from parsefabric.execution import ThreadExecutionBackend
+
+FILES = {
+    "api.log": "2026-10-04T08:15:04Z ERROR upstream timed out after 5s\n",
+    "web.log": "2026-10-04T08:15:05Z WARN disk 91% full\n",
+}
+
+
+async def main() -> None:
+    async with ThreadExecutionBackend(max_workers=4) as backend:
+        engine = ParseEngine(backend=backend, timeout=30)
+        request = BatchParseRequest(
+            parser=ApplicationLogParser(),
+            inputs=[ParseInput(text, ParseContext(source_id=name)) for name, text in FILES.items()],
+            max_concurrency=4,
+            continue_on_error=True,
+        )
+        for result in await engine.parse_batch(request):
+            print(result.events[0].evidence.source_id, [e.event_type for e in result.events])
+
+
+asyncio.run(main())
+```
+
+Output:
+
+```text
+api.log ['timeout', 'error']
+web.log ['warning']
 ```
 
 ## How it fits together
@@ -194,6 +261,9 @@ The full documentation is at
 | --- | --- |
 | Install and first steps | [Installation](https://parsefabric.readthedocs.io/en/latest/getting-started/installation/), [Quickstart](https://parsefabric.readthedocs.io/en/latest/getting-started/quickstart/) |
 | How parsing, evidence and aggregation work | [User guide](https://parsefabric.readthedocs.io/en/latest/guide/parsing/) |
+| Threads, processes, timeouts and custom backends | [Execution](https://parsefabric.readthedocs.io/en/latest/guide/execution/) |
+| Recording lineage, including with agxai | [Provenance](https://parsefabric.readthedocs.io/en/latest/guide/provenance/) |
+| Moving from 1.x | [Upgrading to 2.0](https://parsefabric.readthedocs.io/en/latest/upgrading/) |
 | Runnable examples with their output | [Examples](https://parsefabric.readthedocs.io/en/latest/examples/) |
 | Writing your own components | [Extending ParseFabric](https://parsefabric.readthedocs.io/en/latest/extending/) |
 | Every public class and function | [API reference](https://parsefabric.readthedocs.io/en/latest/reference/) |

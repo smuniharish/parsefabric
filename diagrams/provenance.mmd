@@ -1,0 +1,23 @@
+flowchart LR
+    subgraph core["parsefabric (core)"]
+        engine["ParseEngine<br/>provenance=recorder"] --> contract["ProvenanceRecorder<br/>one ProvenanceRecord per parse"]
+    end
+    subgraph adapter["parsefabric[agxai]"]
+        recorder["AgxaiProvenanceRecorder<br/>evidence and DERIVED_FROM links"]
+    end
+    subgraph agxai["agxai (application-owned XAIRuntime)"]
+        runtime["XAIRuntime<br/>runs, evidence, lineage"]
+    end
+    subgraph downstream["Components the application chooses"]
+        store["ProvenanceStore<br/>in-memory or your database"]
+        observe["ObservabilityProvider<br/>OpenTelemetry, Langfuse,<br/>LangSmith or none"]
+        plugins["XAIPlugin plugins"]
+        policy["CapturePolicy and<br/>FailureMode (XAIConfig)"]
+    end
+    contract --> recorder
+    contract -. "or" .-> own["Your own recorder<br/>audit log, queue, database"]
+    recorder --> runtime
+    runtime --> store
+    runtime --> observe
+    runtime --> plugins
+    runtime --> policy

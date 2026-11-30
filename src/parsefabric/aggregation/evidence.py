@@ -548,6 +548,7 @@ class EvidenceAggregator(Aggregator[EvidenceAggregate]):
     async def materialize(
         self,
         aggregates: Sequence[Aggregate],
+        *,
         events: Sequence[ParsedEvent] | None = None,
     ) -> tuple[ParsedEvent, ...]:
         """Rebuild every original event and verify it against ``aggregates``.

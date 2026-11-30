@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Literal, TypedDict
 
 from benchmarks.resilience_load import JobResult, parse_and_verify
+from parsefabric.engine import ParseEngine
 from parsefabric.execution import (
     AsyncExecutionBackend,
     ProcessExecutionBackend,
@@ -103,8 +104,8 @@ async def run(
             while state["cycles"] == 0 or time.monotonic() - started < duration:
                 async with asyncio.timeout(cycle_timeout):
                     for backend in (native_async, threads, processes):
-                        result: JobResult = await backend.run(
-                            parse_and_verify, {"index": 0, "records": records}
+                        result: JobResult = await parse_and_verify(
+                            {"index": 0, "records": records}, ParseEngine(backend=backend)
                         )
                         if state["fingerprint"] is None:
                             state["fingerprint"] = result["digest"]

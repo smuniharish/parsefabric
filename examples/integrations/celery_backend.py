@@ -1,4 +1,10 @@
-"""Run allowlisted application-log and mixed-content jobs on a Celery worker.
+"""Run ParseFabric parses on Celery workers through a custom `ExecutionBackend`.
+
+The driver's `ParseEngine` hands every `ParseRequest` to
+`CeleryExecutionBackend.execute`, which sends a versioned JSON job naming the
+parser, the source and the context. Workers hold a registry of allowlisted
+parsers, parse, and return the serialized `ParseResult`. No Python code or
+pickled object ever crosses the broker.
 
 Run with the compose file under examples/integrations/. Celery and Redis are
 installed only for this integration example, never by the base package.
@@ -7,6 +13,7 @@ installed only for this integration example, never by the base package.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
 import os
@@ -14,27 +21,37 @@ import platform
 import time
 from collections import Counter
 from dataclasses import asdict
-from typing import TYPE_CHECKING, Any, TypedDict, overload
+from typing import TYPE_CHECKING, Any, TypedDict, override
 
 from celery import Celery
 from celery.exceptions import TimeoutError as CeleryTimeoutError
 
 from examples.integrations.mixed_job import MIXED_SOURCE, mixed_parser
 from examples.integrations.sync_bridge import run_sync
+from parsefabric import BatchParseRequest, ParseEngine, ParseInput, ParseRequest
 from parsefabric.builtins import ApplicationLogParser
 from parsefabric.execution import ExecutionBackend
 from parsefabric.models import ParseContext, ParseResult
+from parsefabric.registry import InMemoryParserRegistry
 from parsefabric.serialization import dumps_result, loads_result
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine
+    from collections.abc import Callable
 
-    from parsefabric.observability import ObservabilitySink
+    from celery.result import AsyncResult
+
+    from parsefabric.aggregation import Aggregate
+    from parsefabric.parser import Parser
 
 MAX_SOURCE_BYTES = 1_048_576
-TASK_NAME = "parsefabric.examples.parse_application_log.v1"
+TASK_NAME = "parsefabric.examples.parse.v1"
 APPLICATION_LOG_PARSER = ("application-log", "1")
 MIXED_CONTENT_PARSER = ("mixed-content", "1")
+# The parsers every worker holds, by (name, version); jobs may name only these.
+WORKER_PARSERS: dict[tuple[str, str], Callable[[], Parser[Aggregate]]] = {
+    APPLICATION_LOG_PARSER: ApplicationLogParser,
+    MIXED_CONTENT_PARSER: mixed_parser,
+}
 _JOB_FIELDS = frozenset(("schema_version", "parser_name", "parser_version", "source", "context"))
 EXPECTED_MIXED_EVENT_TYPES = {
     "code": 1,
@@ -62,14 +79,8 @@ EXPECTED_MIXED_PATTERN_PROVENANCE = {
 
 
 class _MixedProvenanceSummary(TypedDict):
-    parser_names: dict[
-        str,
-        int,
-    ]
-    pattern_names: dict[
-        str,
-        int,
-    ]
+    parser_names: dict[str, int]
+    pattern_names: dict[str, int]
 
 
 class _MixedResultSummary(TypedDict):
@@ -96,15 +107,17 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
 )
 
-
-def parse_application_log(source: str, context: ParseContext | None = None) -> ParseResult:
-    """Parse application logs using the fixed worker allowlist."""
-    return run_sync(ApplicationLogParser().parse(source, context))
+_worker_registry: InMemoryParserRegistry | None = None
 
 
-def parse_mixed_content(source: str, context: ParseContext | None = None) -> ParseResult:
-    """Parse the shared, deterministic mixed-content fixture."""
-    return run_sync(mixed_parser().parse(source, context))
+async def worker_registry() -> InMemoryParserRegistry:
+    """The registry of this worker process, built on first use."""
+    global _worker_registry
+    if _worker_registry is None:
+        registry = InMemoryParserRegistry()
+        await registry.register_all(factory() for factory in WORKER_PARSERS.values())
+        _worker_registry = registry
+    return _worker_registry
 
 
 def _validated_job(job: object) -> tuple[str, ParseContext]:
@@ -112,8 +125,7 @@ def _validated_job(job: object) -> tuple[str, ParseContext]:
         raise ValueError("job must contain exactly the version-1 job fields")
     if job.get("schema_version") != "1":
         raise ValueError("unsupported job schema version")
-    parser_identity = (job.get("parser_name"), job.get("parser_version"))
-    if parser_identity not in (APPLICATION_LOG_PARSER, MIXED_CONTENT_PARSER):
+    if (job.get("parser_name"), job.get("parser_version")) not in WORKER_PARSERS:
         raise ValueError("worker does not have the requested parser version")
     source = job.get("source")
     if not isinstance(source, str) or len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
@@ -122,6 +134,118 @@ def _validated_job(job: object) -> tuple[str, ParseContext]:
     if not isinstance(raw_context, dict):
         raise ValueError("job context must be an object")
     return source, ParseContext(**raw_context)
+
+
+def job_for(request: ParseRequest) -> dict[str, object]:
+    """Describe ``request`` as a version-1 JSON job, validated before submission.
+
+    Raises:
+        ValueError: If the parser is not allowlisted or the source is not
+            bounded text.
+    """
+    context = request.context
+    job: dict[str, object] = {
+        "schema_version": "1",
+        "parser_name": request.parser.name,
+        "parser_version": request.parser.version,
+        "source": request.source,
+        "context": asdict(context) if context is not None else {},
+    }
+    _validated_job(job)
+    return job
+
+
+async def _parse_on_worker(job: dict[str, object]) -> ParseResult:
+    source, context = _validated_job(job)
+    parser = await (await worker_registry()).get(str(job["parser_name"]))
+    if parser.version != job["parser_version"]:
+        raise ValueError("worker does not have the requested parser version")
+    return await parser.parse(source, context=context)
+
+
+@celery_app.task(name=TASK_NAME)
+def parse_job(job: dict[str, object]) -> str:
+    """Worker-side, version-checked JSON envelope; never deserialize Python code."""
+    return dumps_result(run_sync(_parse_on_worker(job)))
+
+
+def _wait_for_result(task_id: str, timeout: float) -> object:
+    # Celery's Redis result backend is thread-local; construct it in the
+    # thread that waits instead of moving the submitting thread's backend.
+    return celery_app.AsyncResult(task_id).get(timeout=timeout, propagate=True)
+
+
+def _revoke(future: AsyncResult) -> None:
+    # Drop the job if no worker has started it; running work is never killed.
+    future.revoke(terminate=False)
+
+
+class CeleryExecutionBackend(ExecutionBackend):
+    """Run each parse on a Celery worker that holds the same allowlisted parsers.
+
+    Submission and waiting happen in worker threads, so the event loop is
+    never blocked. Cancelling a parse, a Celery timeout and `shutdown`
+    revoke jobs that no worker has started; a job already running completes
+    and its result is discarded. Parsers are identified by name and version:
+    the worker parses with its own registered parser of that identity.
+
+    Args:
+        timeout: Seconds to wait for one remote result.
+
+    Raises:
+        ValueError: If ``timeout`` is not finite and positive.
+    """
+
+    def __init__(self, *, timeout: float = 30.0) -> None:
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be finite and positive")
+        self._timeout = timeout
+        self._closed = False
+        self._submitted: set[AsyncResult] = set()
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    @override
+    async def execute(self, request: ParseRequest) -> ParseResult:
+        if self._closed:
+            raise RuntimeError("execution backend is shut down")
+        job = job_for(request)
+        submission = asyncio.ensure_future(
+            asyncio.to_thread(parse_job.apply_async, kwargs={"job": job}, retry=False)
+        )
+        try:
+            future = await asyncio.shield(submission)
+        except asyncio.CancelledError:
+            # The broker may still accept the job; revoke it once it is known.
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(_revoke, await submission)
+            raise
+        self._submitted.add(future)
+        try:
+            payload = await asyncio.to_thread(_wait_for_result, future.id, self._timeout)
+        except asyncio.CancelledError:
+            await asyncio.to_thread(_revoke, future)
+            raise
+        except CeleryTimeoutError as error:
+            await asyncio.to_thread(_revoke, future)
+            raise TimeoutError("Celery parsing job timed out; running work may continue") from error
+        finally:
+            self._submitted.discard(future)
+        if not isinstance(payload, str):
+            raise ValueError("worker returned a non-string parse result")
+        return loads_result(payload)
+
+    @override
+    async def shutdown(self) -> None:
+        """Reject new parses and revoke submitted jobs no worker has started; idempotent."""
+        if self._closed:
+            return
+        self._closed = True
+        submitted, self._submitted = list(self._submitted), set()
+        for future in submitted:
+            await asyncio.to_thread(_revoke, future)
 
 
 def _validated_minimum_rate(value: str | None) -> float | None:
@@ -145,113 +269,15 @@ def _check_minimum_rate(rate: float, minimum: float | None) -> None:
         raise RuntimeError(f"Celery throughput {rate:.2f} below {minimum:.2f} records/s")
 
 
-@celery_app.task(name=TASK_NAME)
-def parse_job(job: dict[str, object]) -> str:
-    """Worker-side, version-checked JSON envelope; never deserialize Python code."""
-    source, context = _validated_job(job)
-    parser_name = job["parser_name"]
-    if parser_name == "application-log":
-        result = parse_application_log(source, context)
-    elif parser_name == "mixed-content":
-        result = parse_mixed_content(source, context)
+async def _expect_worker_rejection(job: dict[str, object], message: str) -> None:
+    submitted = await asyncio.to_thread(parse_job.apply_async, kwargs={"job": job}, retry=False)
+    try:
+        await asyncio.to_thread(_wait_for_result, submitted.id, 30)
+    except ValueError as error:
+        if message not in str(error):
+            raise
     else:
-        raise AssertionError("validated job has an unsupported parser")
-    return dumps_result(result)
-
-
-def _wait_for_result(task_id: str, timeout: float) -> object:
-    # Celery's Redis result backend is thread-local; construct it in the
-    # thread that waits instead of moving the submitting thread's backend.
-    return celery_app.AsyncResult(task_id).get(timeout=timeout, propagate=True)
-
-
-class CeleryExecutionBackend(ExecutionBackend):
-    """Submit an allowlisted parsing callable to an externally managed worker."""
-
-    def __init__(self, *, timeout: float = 30.0, sink: ObservabilitySink | None = None) -> None:
-        super().__init__(sink)
-        if not math.isfinite(timeout) or timeout <= 0:
-            raise ValueError("timeout must be finite and positive")
-        self._timeout = timeout
-        self._closed = False
-
-    @overload
-    async def run[R](
-        self,
-        function: Callable[..., Coroutine[Any, Any, R] | Awaitable[R]],
-        /,
-        *args: object,
-        **kwargs: object,
-    ) -> R: ...
-
-    @overload
-    async def run[R](
-        self,
-        function: Callable[..., R],
-        /,
-        *args: object,
-        **kwargs: object,
-    ) -> R: ...
-
-    async def run(
-        self,
-        function: Callable[..., Any],
-        /,
-        *args: object,
-        **kwargs: object,
-    ) -> Any:
-        if self._closed:
-            raise RuntimeError("execution backend is shut down")
-        is_application_log = function is parse_application_log
-        is_mixed_content = function is parse_mixed_content
-        if not (is_application_log or is_mixed_content) or kwargs or len(args) not in (1, 2):
-            raise ValueError(
-                "Celery example supports only parse_application_log or parse_mixed_content"
-            )
-        parser_name, parser_version = (
-            APPLICATION_LOG_PARSER if is_application_log else MIXED_CONTENT_PARSER
-        )
-        source = args[0]
-        context = args[1] if len(args) == 2 else ParseContext()
-        if not isinstance(context, ParseContext):
-            raise TypeError("context must be a ParseContext")
-        job: dict[str, object] = {
-            "schema_version": "1",
-            "parser_name": parser_name,
-            "parser_version": parser_version,
-            "source": source,
-            "context": asdict(context),
-        }
-        _validated_job(job)
-        await self.emit("ExecutionSubmitted")
-        future = None
-        try:
-            future = await asyncio.to_thread(
-                parse_job.apply_async, kwargs={"job": job}, retry=False
-            )
-            await self.emit("ExecutionStarted")
-            payload = await asyncio.to_thread(_wait_for_result, future.id, self._timeout)
-            if not isinstance(payload, str):
-                raise ValueError("worker returned a non-string parse result")
-            result = loads_result(payload)
-        except asyncio.CancelledError:
-            if future is not None:
-                await asyncio.to_thread(future.revoke, terminate=False)
-            await self.emit("ExecutionCancelled")
-            raise
-        except CeleryTimeoutError as error:
-            if future is not None:
-                await asyncio.to_thread(future.revoke, terminate=False)
-            await self.emit("ExecutionFailed", error_type="TimeoutError")
-            raise TimeoutError("Celery parsing job timed out; running work may continue") from error
-        except Exception as error:
-            await self.emit("ExecutionFailed", error_type=type(error).__name__)
-            raise
-        await self.emit("ExecutionCompleted")
-        return result
-
-    async def shutdown(self) -> None:
-        self._closed = True
+        raise AssertionError(f"worker accepted a job it must reject ({message})")
 
 
 async def main() -> None:
@@ -263,30 +289,31 @@ async def main() -> None:
         await asyncio.sleep(1)
 
     parser = ApplicationLogParser()
-    expected = await parser.parse("database timeout", ParseContext(source_id="application.log"))
+    local = ParseEngine()
+    request = ParseRequest(
+        parser=parser,
+        source="database timeout",
+        context=ParseContext(source_id="application.log"),
+    )
+    mixed_request = ParseRequest(
+        parser=mixed_parser(),
+        source=MIXED_SOURCE,
+        context=ParseContext(
+            source_id="mixed-fixture.txt",
+            correlation_id="celery-mixed-check",
+            partition_id="mixed-p0",
+            source_offset=23,
+        ),
+    )
     minimum = _validated_minimum_rate(os.environ.get("PARSEFABRIC_MIN_RECORDS_PER_SECOND"))
     records = _validated_count("PARSEFABRIC_CELERY_RECORDS", 100)
     samples = _validated_count("PARSEFABRIC_CELERY_SAMPLES", 3)
-    mixed_context = ParseContext(
-        source_id="mixed-fixture.txt",
-        correlation_id="celery-mixed-check",
-        partition_id="mixed-p0",
-        source_offset=23,
-    )
-    expected_mixed: ParseResult = parse_mixed_content(MIXED_SOURCE, mixed_context)
     async with CeleryExecutionBackend() as backend:
-        actual = await backend.run(
-            parse_application_log,
-            "database timeout",
-            ParseContext(source_id="application.log"),
-        )
-        if actual != expected:
+        engine = ParseEngine(backend=backend)
+        if await engine.parse(request) != await local.parse(request):
             raise AssertionError("remote parser result differs from local parser result")
-        actual_mixed: ParseResult = await backend.run(
-            parse_mixed_content,
-            MIXED_SOURCE,
-            mixed_context,
-        )
+        actual_mixed = await engine.parse(mixed_request)
+        expected_mixed = await local.parse(mixed_request)
         if [event.evidence for event in actual_mixed.events] != [
             event.evidence for event in expected_mixed.events
         ]:
@@ -301,18 +328,19 @@ async def main() -> None:
             or mixed_summary["provenance"]["pattern_names"] != EXPECTED_MIXED_PATTERN_PROVENANCE
         ):
             raise AssertionError("mixed-content result counts or provenance differ")
-        expected_record = await parser.parse("database timeout")
+        expected_record = await local.parse(ParseRequest(parser=parser, source="database timeout"))
         measurements = []
         for _ in range(samples):
             start = time.perf_counter()
             completed = 0
-            async for result in backend.map(
-                parse_application_log,
-                ("database timeout" for _ in range(records)),
-                max_in_flight=2,
-            ):
+            batch = BatchParseRequest(
+                parser=parser,
+                inputs=(ParseInput("database timeout") for _ in range(records)),
+                max_concurrency=2,
+            )
+            async for result in engine.parse_stream(batch):
                 if result != expected_record:
-                    raise AssertionError("bounded remote map disagrees with local parsing")
+                    raise AssertionError("bounded remote batch disagrees with local parsing")
                 completed += 1
             elapsed = time.perf_counter() - start
             if completed != records:
@@ -333,52 +361,24 @@ async def main() -> None:
             )
         )
         try:
-            await backend.run(parse_application_log, object())
+            await engine.parse(ParseRequest(parser=parser, source=object()))
         except ValueError as error:
             if "source" not in str(error):
                 raise
         else:
             raise AssertionError("invalid job was accepted")
-        incompatible = await asyncio.to_thread(
-            parse_job.apply_async,
-            kwargs={
-                "job": {
-                    "schema_version": "2",
-                    "parser_name": "application-log",
-                    "parser_version": "1",
-                    "source": "database timeout",
-                    "context": {},
-                }
-            },
-            retry=False,
+        job: dict[str, Any] = {
+            "schema_version": "1",
+            "parser_name": "application-log",
+            "parser_version": "1",
+            "source": "database timeout",
+            "context": {},
+        }
+        await _expect_worker_rejection(dict(job, schema_version="2"), "schema version")
+        await _expect_worker_rejection(
+            dict(job, parser_name="mixed-content", parser_version="2", source=MIXED_SOURCE),
+            "parser version",
         )
-        try:
-            await asyncio.to_thread(_wait_for_result, incompatible.id, 30)
-        except ValueError as error:
-            if "schema version" not in str(error):
-                raise
-        else:
-            raise AssertionError("worker accepted an incompatible job schema")
-        incompatible_parser = await asyncio.to_thread(
-            parse_job.apply_async,
-            kwargs={
-                "job": {
-                    "schema_version": "1",
-                    "parser_name": "mixed-content",
-                    "parser_version": "2",
-                    "source": MIXED_SOURCE,
-                    "context": {},
-                }
-            },
-            retry=False,
-        )
-        try:
-            await asyncio.to_thread(_wait_for_result, incompatible_parser.id, 30)
-        except ValueError as error:
-            if "parser version" not in str(error):
-                raise
-        else:
-            raise AssertionError("worker accepted an incompatible parser version")
     print("Celery worker produced matching application-log and mixed-content results")
 
 

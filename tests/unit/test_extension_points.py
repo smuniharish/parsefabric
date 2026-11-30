@@ -1,10 +1,9 @@
-"""Pluggable components: sinks, codecs, partitioners and executor backends."""
+"""Pluggable components: sinks, codecs, partitioners, registries and command backends."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -18,7 +17,6 @@ from parsefabric.builtins import (
     JSONParser,
 )
 from parsefabric.codecs import AggregateCodec, EvidenceCodec, JSONCodec, StrictJSONCodec
-from parsefabric.execution import AsyncExecutionBackend, ExecutorBackend
 from parsefabric.observability import (
     CompositeObservabilitySink,
     LifecycleEvent,
@@ -28,6 +26,7 @@ from parsefabric.observability import (
 )
 from parsefabric.partitioning import LinePartitioner
 from parsefabric.registry import ParserRegistry
+from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
 from tests.support.aio import collect
 
 if TYPE_CHECKING:
@@ -70,11 +69,13 @@ async def test_sink_failures_are_logged_and_never_break_the_operation(
     composite = CompositeObservabilitySink([BrokenSink(), recorder])
     assert composite.sinks[1] is recorder
     with caplog.at_level(logging.ERROR, logger="parsefabric.observability"):
-        result = await ParseEngine(composite).parse(ApplicationLogParser(), "db timeout")
+        result = await ParseEngine(sink=composite).parse(
+            ParseRequest(parser=ApplicationLogParser(), source="db timeout")
+        )
     assert result.events
     assert recorder.names[:2] == ["ParserSelected", "ParseStarted"]
     assert "BrokenSink failed on ParserSelected" in caplog.text
-    await publish(NullObservabilitySink(), LifecycleEvent("ParseStarted"))
+    await publish(NullObservabilitySink(), event=LifecycleEvent("ParseStarted"))
     await NullObservabilitySink().emit(LifecycleEvent("ParseStarted"))
 
 
@@ -116,17 +117,22 @@ class UpperCodec(AggregateCodec):
 
 async def test_engine_uses_and_validates_its_components() -> None:
     sink, codec = RecordingSink(), UpperCodec()
-    engine = ParseEngine(sink, codec=codec)
+    engine = ParseEngine(sink=sink, codec=codec)
     assert (engine.sink, engine.codec) == (sink, codec)
     assert isinstance(ParseEngine().codec, EvidenceCodec)
     parser = ApplicationLogParser()
-    aggregates = await engine.aggregate(parser, (await engine.parse(parser, "x")).events)
+    aggregates = await engine.aggregate(
+        AggregateRequest(
+            parser=parser,
+            events=(await engine.parse(ParseRequest(parser=parser, source="x"))).events,
+        )
+    )
     assert (await engine.serialize(aggregates)).startswith('{"FORMAT":"PARSEFABRIC.')
     with pytest.raises(NotImplementedError):
         await engine.deserialize("{}")
     with pytest.raises(TypeError, match="ObservabilitySink"):
         # pyrefly: ignore[bad-argument-type]
-        ParseEngine(object())
+        ParseEngine(sink=object())
     with pytest.raises(TypeError, match="AggregateCodec"):
         # pyrefly: ignore[bad-argument-type]
         ParseEngine(codec=object())
@@ -136,10 +142,10 @@ async def test_cancelled_aggregation_and_materialization_are_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sink = RecordingSink()
-    engine = ParseEngine(sink)
+    engine = ParseEngine(sink=sink)
     parser = ApplicationLogParser()
-    events = (await engine.parse(parser, "db timeout")).events
-    aggregates = await engine.aggregate(parser, events)
+    events = (await engine.parse(ParseRequest(parser=parser, source="db timeout"))).events
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=events))
     aggregator = type(parser.aggregator)
 
     async def cancelled(*args: Any, **kwargs: Any) -> Any:
@@ -148,9 +154,11 @@ async def test_cancelled_aggregation_and_materialization_are_reported(
     monkeypatch.setattr(aggregator, "aggregate", cancelled)
     monkeypatch.setattr(aggregator, "materialize", cancelled)
     with pytest.raises(asyncio.CancelledError):
-        await engine.aggregate(parser, events)
+        await engine.aggregate(AggregateRequest(parser=parser, events=events))
     with pytest.raises(asyncio.CancelledError):
-        await engine.materialize(parser, "db timeout", aggregates)
+        await engine.materialize(
+            MaterializeRequest(parser=parser, source="db timeout", aggregates=aggregates)
+        )
     assert "AggregationCancelled" in sink.names
     assert sink.names[-1] == "MaterializeCancelled"
 
@@ -194,37 +202,6 @@ async def test_partitioner_reads_async_sources_and_reports_partitions() -> None:
     with pytest.raises(TypeError, match="ObservabilitySink"):
         # pyrefly: ignore[bad-argument-type]
         LinePartitioner(sink=object())
-
-
-def _double(value: int) -> int:
-    return value * 2
-
-
-async def test_backends_map_async_sources_and_publish_events() -> None:
-    sink = RecordingSink()
-    async with AsyncExecutionBackend(sink=sink) as backend:
-        assert backend.sink is sink
-        doubled = [item async for item in backend.map(_double, _numbers(3))]
-        await backend.emit("ExecutionStarted", error_type="custom")
-    assert sorted(doubled) == [0, 2, 4]
-    assert sink.names.count("ExecutionCompleted") == 3
-    assert sink.names[-1] == "ExecutionStarted"
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        async with ExecutorBackend(pool) as backend:
-            assert await backend.run(_double, 21) == 42
-    with pytest.raises(TypeError, match="Executor"):
-        # pyrefly: ignore[bad-argument-type]
-        ExecutorBackend(object())
-    with pytest.raises(TypeError, match="ObservabilitySink"):
-        # pyrefly: ignore[bad-argument-type]
-        AsyncExecutionBackend(sink=object())
-
-
-async def _numbers(count: int) -> AsyncIterator[int]:
-    for value in range(count):
-        await asyncio.sleep(0)
-        yield value
 
 
 class SnapshotRegistry(ParserRegistry):
@@ -278,7 +255,7 @@ class KeyValueBackend(CommandOutputBackend):
         if command != "env":
             raise ValueError(f"unsupported command {command!r}")
 
-    async def parse(self, command: str, text: str) -> object:
+    async def parse(self, *, command: str, text: str) -> object:
         if "=" not in text:
             raise ValueError("no assignments")
         return [dict([line.split("=", 1)]) for line in text.splitlines() if line]
@@ -289,12 +266,14 @@ async def test_command_output_parsers_use_custom_backends() -> None:
     parser = CLIOutputParser(command="env", backend=backend)
     assert parser.backend is backend
     assert CLIOutputParser(command="kv").backend.name == JcBackend().name == "jc"
-    result = await ParseEngine().parse(parser, "HOME=/root\nSHELL=/bin/sh\n")
+    result = await ParseEngine().parse(
+        ParseRequest(parser=parser, source="HOME=/root\nSHELL=/bin/sh\n")
+    )
     assert [event.attributes for event in result.events] == [
         {"HOME": "/root"},
         {"SHELL": "/bin/sh"},
     ]
-    failed = await ParseEngine().parse(parser, "garbage")
+    failed = await ParseEngine().parse(ParseRequest(parser=parser, source="garbage"))
     assert [event.event_type for event in failed.events] == ["unparsed"]
     assert failed.errors[0].message == "no assignments"
     with pytest.raises(ValueError, match="unsupported"):

@@ -18,11 +18,10 @@ from parsefabric.aggregation import (
     EvidenceGroup,
     RoutingAggregator,
 )
-from parsefabric.engine import ParseEngine
 from parsefabric.errors import IntegrityError, ParseIssue, SerializationError
-from parsefabric.execution import AsyncExecutionBackend
 from parsefabric.models import ParseResult, PatternStatistic
 from parsefabric.parser import DeterministicParser
+from parsefabric.requests import BatchParseRequest, ParseInput
 from parsefabric.serialization import loads_result
 
 
@@ -39,21 +38,10 @@ def test_statistics_reject_nonstring_names(name: Any) -> None:
 
 
 @pytest.mark.parametrize("budget", [True, False, 1.5, "1", None, 0, -1])
-async def test_scheduling_budgets_reject_invalid_values(budget: Any) -> None:
+def test_scheduling_budgets_reject_invalid_values(budget: Any) -> None:
     parser = DeterministicParser([], name="empty")
-
-    async def map_items() -> None:
-        async for _ in AsyncExecutionBackend().map(lambda item: item, [1, 2], max_in_flight=budget):
-            pytest.fail("invalid scheduling budget submitted work")
-
-    async def parse_items() -> None:
-        async for _ in ParseEngine().parse_async_iter(parser, ["x"], max_concurrency=budget):
-            pytest.fail("invalid scheduling budget submitted parsing")
-
-    with pytest.raises(ValueError):
-        await map_items()
-    with pytest.raises(ValueError):
-        await parse_items()
+    with pytest.raises(ValueError, match="max_concurrency"):
+        BatchParseRequest(parser=parser, inputs=[ParseInput("x")], max_concurrency=budget)
 
 
 @pytest.mark.parametrize(
@@ -146,7 +134,7 @@ async def test_materialize_rejects_wrong_type_source_sequence_and_candidates() -
         await aggregator.materialize([forged])
     with pytest.raises(IntegrityError, match="cannot be aggregated"):
         # pyrefly: ignore[bad-argument-type]
-        await aggregator.materialize([document], [object()])
+        await aggregator.materialize([document], events=[object()])
     compact = await EvidenceAggregator(reproducible=True).aggregate([ParsedEvent("x")])
     with pytest.raises(IntegrityError, match="re-parsing"):
         await EvidenceAggregator(reproducible=True).materialize(compact)
@@ -253,7 +241,7 @@ async def test_routed_async_materialization_merge_and_properties() -> None:
     aggregates = await routing.aggregate(events())
     with pytest.raises(IntegrityError, match="fresh re-parse"):
         await routing.materialize(aggregates)
-    assert await routing.materialize(aggregates, [event]) == (event,)
+    assert await routing.materialize(aggregates, events=[event]) == (event,)
     assert await routing.merge(_partials(aggregates[0])) == aggregates
     with pytest.raises(TypeError):
         # pyrefly: ignore[bad-argument-type]

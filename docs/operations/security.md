@@ -45,8 +45,9 @@ never parsed content.
 - `ParserRegistry.discover()` imports and runs the code of installed
   `parsefabric.parsers` entry points, and only when you call it. Install
   plugin packages only from sources you trust.
-- `ProcessExecutionBackend` sends callables and arguments to its workers with
-  pickle. A process pool is not a sandbox: never pass it objects that come
+- `ProcessExecutionBackend` sends each `ParseRequest`, with its parser,
+  source and context, to its workers with pickle, and receives the result
+  the same way. A process pool is not a sandbox: never pass it objects that come
   from untrusted sources.
 
 ## Code-detection grammars

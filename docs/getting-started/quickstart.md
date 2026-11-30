@@ -13,7 +13,7 @@ calls directly.
 ```python
 import asyncio
 
-from parsefabric import ParseContext, ParseEngine
+from parsefabric import ParseContext, ParseEngine, ParseRequest
 from parsefabric.builtins import ApplicationLogParser
 
 LOG = """\
@@ -24,9 +24,12 @@ LOG = """\
 
 
 async def main() -> None:
-    result = await ParseEngine().parse(
-        ApplicationLogParser(), LOG, ParseContext(source_id="checkout.log")
+    request = ParseRequest(
+        parser=ApplicationLogParser(),
+        source=LOG,
+        context=ParseContext(source_id="checkout.log"),
     )
+    result = await ParseEngine().parse(request)
     for event in result.events:
         print(event.evidence.line_number, event.event_type, event.severity)
 
@@ -43,8 +46,9 @@ Output:
 3 warning WARNING
 ```
 
-`ParseEngine.parse` runs a parser over one input and returns a
-`ParseResult`. The application-log parser checks every line against
+`ParseEngine.parse` takes one `ParseRequest` (the parser, the source and an
+optional `ParseContext`) and returns a `ParseResult`. Every engine operation
+takes a single request object like this one. The application-log parser checks every line against
 patterns for common failure signals (timeouts, refused connections,
 authentication failures, retries and more) and for `ERROR` and `WARN`
 levels. A line that matches several patterns produces several events; a line
@@ -58,15 +62,17 @@ Every event records where it came from:
 import asyncio
 import json
 
-from parsefabric import ParseContext, ParseEngine
+from parsefabric import ParseContext, ParseEngine, ParseRequest
 from parsefabric.builtins import ApplicationLogParser
 
 
 async def main() -> None:
     result = await ParseEngine().parse(
-        ApplicationLogParser(),
-        "2026-10-04T08:15:04Z ERROR payment gateway timed out after 30s\n",
-        ParseContext(source_id="checkout.log"),
+        ParseRequest(
+            parser=ApplicationLogParser(),
+            source="2026-10-04T08:15:04Z ERROR payment gateway timed out after 30s\n",
+            context=ParseContext(source_id="checkout.log"),
+        )
     )
     print(json.dumps(result.events[0].to_dict(), indent=2))
 
@@ -111,20 +117,24 @@ Output:
 
 ## Handle input that cannot be parsed
 
-Parser failures raise by default. With `continue_on_error=True`, the engine
-records the failure as a `ParseIssue` in the result instead:
+`ParseEngine.parse` raises the parser's exception. A batch with
+`continue_on_error=True` records each failure as a `ParseIssue` in that
+input's result instead, and carries on with the other inputs:
 
 ```python
 import asyncio
 
-from parsefabric import ParseEngine
+from parsefabric import BatchParseRequest, ParseEngine, ParseInput
 from parsefabric.builtins import ApplicationLogParser
 
 
 async def main() -> None:
-    result = await ParseEngine().parse(
-        ApplicationLogParser(), b"\xff not UTF-8", continue_on_error=True
+    request = BatchParseRequest(
+        parser=ApplicationLogParser(),
+        inputs=[ParseInput(b"\xff not UTF-8")],
+        continue_on_error=True,
     )
+    (result,) = await ParseEngine().parse_batch(request)
     for issue in result.errors:
         print(issue.error_type, "-", issue.message)
 
@@ -140,21 +150,25 @@ UnicodeDecodeError - 'utf-8' codec can't decode byte 0xff in position 0: invalid
 
 ## Parse a stream
 
-`parse_iter` parses inputs from any iterable or async iterable, one at a
-time, and yields one result per input in input order:
+`parse_stream` reads `ParseInput` items lazily from any iterable or async
+iterable and yields one result per input as soon as it is ready. By default
+one parse runs at a time, so results arrive in input order:
 
 ```python
 import asyncio
 
-from parsefabric import ParseEngine
+from parsefabric import BatchParseRequest, ParseEngine, ParseInput
 from parsefabric.builtins import ApplicationLogParser
 
 LINES = ["request 1 timed out", "request 2 completed", "connection refused by db-1"]
 
 
 async def main() -> None:
-    engine = ParseEngine()
-    async for result in engine.parse_iter(ApplicationLogParser(), LINES):
+    request = BatchParseRequest(
+        parser=ApplicationLogParser(),
+        inputs=(ParseInput(line) for line in LINES),
+    )
+    async for result in ParseEngine().parse_stream(request):
         print([event.event_type for event in result.events])
 
 
@@ -169,9 +183,10 @@ Output:
 ['connection_failure']
 ```
 
-To parse several inputs at once, use `parse_async_iter` with
-`max_concurrency`; it yields results in completion order. See
-[Streaming and execution](../guide/execution.md).
+Set `max_concurrency` to parse several inputs at once; results then arrive in
+completion order. `parse_batch` takes the same request and returns every
+result in input order. See [Parsing and evidence](../guide/parsing.md#batches-and-streams)
+and [Streaming and execution](../guide/execution.md).
 
 ## Store and restore events
 
@@ -182,7 +197,13 @@ events:
 ```python
 import asyncio
 
-from parsefabric import ParseContext, ParseEngine
+from parsefabric import (
+    AggregateRequest,
+    MaterializeRequest,
+    ParseContext,
+    ParseEngine,
+    ParseRequest,
+)
 from parsefabric.builtins import ApplicationLogParser
 
 LOG = "database timeout\n" * 3 + "service down\n"
@@ -192,9 +213,9 @@ async def main() -> None:
     engine = ParseEngine()
     parser = ApplicationLogParser()
     context = ParseContext(source_id="db.log")
-    result = await engine.parse(parser, LOG, context)
+    result = await engine.parse(ParseRequest(parser=parser, source=LOG, context=context))
 
-    aggregates = await engine.aggregate(parser, result.events)
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     stored = await engine.serialize(aggregates)
     print(f"{len(result.events)} events in {len(aggregates)} aggregates")
     for aggregate in aggregates:
@@ -202,7 +223,14 @@ async def main() -> None:
             for entry in group.evidence:
                 print(aggregate.event_type, entry.occurrences, list(entry.positions))
 
-    restored = await engine.materialize(parser, LOG, await engine.deserialize(stored), context)
+    restored = await engine.materialize(
+        MaterializeRequest(
+            parser=parser,
+            source=LOG,
+            aggregates=await engine.deserialize(stored),
+            context=context,
+        )
+    )
     print("identical:", restored == result.events)
 
 

@@ -8,21 +8,22 @@ from parsefabric.engine import ParseEngine
 from parsefabric.errors import CapabilityError
 from parsefabric.models import ParseContext
 from parsefabric.partitioning import LinePartitioner
+from parsefabric.requests import BatchParseRequest, ParseInput
 from tests.support.aio import collect
 from tests.support.parsers import StatefulSequenceParser
 
 
 async def _source(count: int):
     for index in range(count):
-        yield f"request {index} timeout"
+        yield ParseInput(f"request {index} timeout")
 
 
 @pytest.mark.asyncio
 async def test_sync_stream_yields_incrementally() -> None:
     result_count = 0
-    async for result in ParseEngine().parse_iter(
-        ApplicationLogParser(), (f"timeout {index}" for index in range(4))
-    ):
+    inputs = (ParseInput(f"timeout {index}") for index in range(4))
+    request = BatchParseRequest(parser=ApplicationLogParser(), inputs=inputs)
+    async for result in ParseEngine().parse_stream(request):
         result_count += len(result.events)
     assert result_count == 4
 
@@ -31,8 +32,8 @@ async def test_sync_stream_yields_incrementally() -> None:
 async def test_async_stream_respects_bounded_concurrency() -> None:
     results = [
         result
-        async for result in ParseEngine().parse_async_iter(
-            ApplicationLogParser(), _source(15), max_concurrency=2
+        async for result in ParseEngine().parse_stream(
+            BatchParseRequest(parser=ApplicationLogParser(), inputs=_source(15), max_concurrency=2)
         )
     ]
     assert len(results) == 15
@@ -49,7 +50,7 @@ async def test_async_stream_cancellation_propagates() -> None:
 
 
 async def _consume_slow_stream(engine, parser) -> None:
-    async for _ in engine.parse_async_iter(parser, _source(1000), max_concurrency=1):
+    async for _ in engine.parse_stream(BatchParseRequest(parser=parser, inputs=_source(1000))):
         await asyncio.sleep(1)
 
 
@@ -77,7 +78,7 @@ async def test_partitioned_parse_and_merge_matches_whole_input() -> None:
     parser = ApplicationLogParser()
     aggregator = EventAggregator(group_by=("message",))
 
-    whole_result = await parser.parse("\n".join(lines), ParseContext(source_id="logs"))
+    whole_result = await parser.parse("\n".join(lines), context=ParseContext(source_id="logs"))
     whole_summary = await aggregator.aggregate(whole_result.events)
 
     partial_summaries = []
@@ -89,7 +90,7 @@ async def test_partitioned_parse_and_merge_matches_whole_input() -> None:
     async for partition in partitions:
         result = await parser.parse(
             partition.content,
-            ParseContext(
+            context=ParseContext(
                 source_id=partition.source_id,
                 partition_id=partition.partition_id,
                 source_offset=partition.start_offset,

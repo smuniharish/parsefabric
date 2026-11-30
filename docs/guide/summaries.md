@@ -68,7 +68,7 @@ from pathlib import Path
 
 from openai import AsyncOpenAI
 
-from parsefabric import ParseContext, ParseEngine
+from parsefabric import AggregateRequest, ParseContext, ParseEngine, ParseRequest
 from parsefabric.builtins import ApplicationLogParser
 from parsefabric.summarization import EvidenceSummarizer
 
@@ -76,8 +76,9 @@ from parsefabric.summarization import EvidenceSummarizer
 async def summarize(source: str) -> None:
     engine = ParseEngine()
     parser = ApplicationLogParser()
-    result = await engine.parse(parser, source, ParseContext(source_id="checkout.log"))
-    aggregates = await engine.aggregate(parser, result.events)
+    context = ParseContext(source_id="checkout.log")
+    result = await engine.parse(ParseRequest(parser=parser, source=source, context=context))
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
 
     async with AsyncOpenAI() as client:
         summarizer = EvidenceSummarizer(
@@ -97,7 +98,7 @@ asyncio.run(summarize(Path("checkout.log").read_text(encoding="utf-8")))
 
 `summarize` returns an `EvidenceSummary` with the report `text` and the
 number of `aggregates`, `batches` and model `calls`. To attach the report to
-a parse result instead, use `summarize_result(result, aggregates)`, which
+a parse result instead, use `summarize_result(result, aggregates=aggregates)`, which
 returns a copy of the result with the report in `llm_result`.
 
 ## Options

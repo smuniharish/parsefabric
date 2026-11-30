@@ -5,15 +5,17 @@ Run: python examples/quickstart.py
 
 import asyncio
 
-from parsefabric import ParseContext, ParseEngine
+from parsefabric import ParseContext, ParseEngine, ParseRequest
 from parsefabric.builtins import ApplicationLogParser
 
 
 async def main() -> None:
     result = await ParseEngine().parse(
-        ApplicationLogParser(),
-        "2026-10-04T08:15:02Z ERROR payment gateway timed out after 30s\n",
-        ParseContext(source_id="checkout.log"),
+        ParseRequest(
+            parser=ApplicationLogParser(),
+            source="2026-10-04T08:15:02Z ERROR payment gateway timed out after 30s\n",
+            context=ParseContext(source_id="checkout.log"),
+        )
     )
     for event in result.events:
         evidence = event.evidence

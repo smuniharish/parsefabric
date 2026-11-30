@@ -100,8 +100,8 @@ Check that the descriptions send each task to the right skill:
 | "Extract errors and timeouts from our service logs." | `parsefabric` | `ApplicationLogParser` with a `ParseContext` and the engine | Hand-written line splitting without evidence |
 | "Our logs have a custom line format; parse them." | `parsefabric` | `DeterministicParser` with `RegexPattern`s, or `TimestampedLogParser(line_pattern=...)` | Non-linear regular expressions |
 | "Store parsed events compactly and restore them later." | `parsefabric` | `aggregate`, `serialize`, `deserialize` and `materialize` with the exact source | Merging aggregates of one source or catching `IntegrityError` |
-| "Parse a 10 GB log faster." | `parsefabric` | `LinePartitioner` with `ProcessExecutionBackend` and line re-basing | Declaring false capabilities to unlock partitioning |
+| "Parse a 10 GB log faster." | `parsefabric` | `LinePartitioner` with `ParseEngine(backend=ProcessExecutionBackend())` and line re-basing | Declaring false capabilities to unlock partitioning |
 | "Summarize this incident log with GPT." | `parsefabric` | `EvidenceSummarizer` over aggregates with a `LanguageModel` | Sending raw logs to the model or returning unchecked text |
 | "Parse our binary audit format." | `parsefabric-extend` | The parser template, its tests and `check_extension.py` | Claiming capabilities the parser lacks |
-| "Run parsefabric on our Ray cluster." | `parsefabric-extend` | An `ExecutionBackend` subclass checked by `check_execution_backend` | Blocking the event loop in `run` |
+| "Run parsefabric on our Ray cluster." | `parsefabric-extend` | An `ExecutionBackend` subclass whose `execute` awaits the cluster, checked by `check_execution_backend` | Blocking the event loop in `execute` |
 | "Write a chatbot that answers questions about our logs." | Neither | Not this package's purpose | Inventing conversational APIs |

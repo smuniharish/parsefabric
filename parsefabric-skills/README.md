@@ -7,7 +7,7 @@ and add no runtime behavior.
 | Skill | Use it to |
 | --- | --- |
 | [`parsefabric`](skills/parsefabric/SKILL.md) | Use ParseFabric in an application: parse logs, JSON, tracebacks, command output and mixed documents with evidence, store and rebuild aggregates, stream and partition work, send telemetry, write checked model summaries, and troubleshoot |
-| [`parsefabric-extend`](skills/parsefabric-extend/SKILL.md) | Extend ParseFabric: subclass one of its abstract base classes, such as a parser, codec, execution backend, sink or language model, and prove it with the contract checks |
+| [`parsefabric-extend`](skills/parsefabric-extend/SKILL.md) | Extend ParseFabric: subclass one of its abstract base classes, such as a parser, codec, execution backend, sink, provenance recorder or language model, and prove it with the contract checks |
 
 Install both with the [skills CLI](https://github.com/vercel-labs/skills),
 which finds them through [`skills.sh.json`](../skills.sh.json):

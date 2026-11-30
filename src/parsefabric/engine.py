@@ -1,21 +1,19 @@
-"""Run parsers on inputs and streams; aggregate, merge and materialize evidence."""
+"""Run parse requests on an execution backend; aggregate, merge and materialize evidence."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import (
-    AsyncGenerator,
-    AsyncIterable,
-    AsyncIterator,
-    Awaitable,
-    Callable,
-    Iterable,
-)
+import logging
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Iterable
+from contextlib import aclosing
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from parsefabric._validation import validated_timeout
 from parsefabric.codecs import AggregateCodec, EvidenceCodec
-from parsefabric.errors import CapabilityError, ParseIssue
+from parsefabric.errors import CapabilityError, ParseIssue, ProvenanceError
+from parsefabric.execution import AsyncExecutionBackend, ExecutionBackend
 from parsefabric.models import ParseContext, ParsedEvent, ParseResult
 from parsefabric.observability import (
     LifecycleEvent,
@@ -24,21 +22,36 @@ from parsefabric.observability import (
     ObservabilitySink,
     publish,
 )
+from parsefabric.provenance import ProvenanceRecord, ProvenanceRecorder
+from parsefabric.requests import BatchParseRequest, ParseInput, ParseRequest
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from parsefabric.aggregation import Aggregate
     from parsefabric.parser import Parser
+    from parsefabric.requests import AggregateRequest, MaterializeRequest, MergeRequest
 
 __all__ = [
     "ParseEngine",
 ]
 
+_PROVENANCE_LOGGER = logging.getLogger("parsefabric.provenance")
+
 
 async def _iterate[T](
     items: Iterable[T] | AsyncIterable[T],
 ) -> AsyncGenerator[T, None]:
-    """Yield the items of a synchronous or asynchronous iterable."""
-    if isinstance(items, AsyncIterable):
+    """Yield the items of a synchronous or asynchronous iterable.
+
+    Closing this generator also closes ``items`` when it is an asynchronous
+    generator, so its cleanup runs when a consumer stops early.
+    """
+    if isinstance(items, AsyncGenerator):
+        async with aclosing(items):
+            async for item in items:
+                yield item
+    elif isinstance(items, AsyncIterable):
         async for item in items:
             yield item
     else:
@@ -46,36 +59,70 @@ async def _iterate[T](
             yield item
 
 
-class ParseEngine:
-    """Run parsers over single inputs or streams and enrich their evidence.
+def _check_type(value: object, kind: type, name: str) -> None:
+    if not isinstance(value, kind):
+        raise TypeError(f"{name} must be a {kind.__name__}")
 
-    The engine is independent of where work runs: it awaits parsers directly,
-    reports lifecycle events to an `ObservabilitySink` and stores aggregates
-    with an `AggregateCodec`. Both are extension points.
+
+class ParseEngine:
+    """Run parse requests and enrich their evidence.
+
+    Every operation takes one request object. The engine's configuration
+    says how requests run: the `ExecutionBackend` that runs each parse, the
+    per-parse timeout, where lifecycle events and provenance records go and
+    how aggregates are stored. The application owns the backend, the sink and
+    the recorder, and closes them.
 
     Args:
+        backend: Where parses run. Defaults to `AsyncExecutionBackend`,
+            which awaits parsers on the current event loop.
         sink: Destination for lifecycle events. Defaults to a sink that
             discards them.
         codec: Format used by `serialize` and `deserialize`. Defaults to
             `EvidenceCodec`.
+        provenance: Destination for one `ProvenanceRecord` per parse.
+            Defaults to none: provenance is not recorded.
+        strict_provenance: Raise `ProvenanceError` when the recorder fails
+            instead of logging the failure and returning the result.
+        timeout: Seconds one parse may take, including time queued in the
+            backend; ``None`` waits indefinitely.
 
     Raises:
-        TypeError: If ``sink`` or ``codec`` has the wrong type.
+        TypeError: If an argument has the wrong type.
+        ValueError: If ``timeout`` is not a positive finite number or ``None``.
     """
 
     def __init__(
         self,
-        sink: ObservabilitySink | None = None,
         *,
+        backend: ExecutionBackend | None = None,
+        sink: ObservabilitySink | None = None,
         codec: AggregateCodec | None = None,
+        provenance: ProvenanceRecorder | None = None,
+        strict_provenance: bool = False,
+        timeout: float | None = None,
     ) -> None:
-        if sink is not None and not isinstance(sink, ObservabilitySink):
-            raise TypeError("sink must be an ObservabilitySink")
-        if codec is not None and not isinstance(codec, AggregateCodec):
-            raise TypeError("codec must be an AggregateCodec")
+        for value, kind, name in (
+            (backend, ExecutionBackend, "backend"),
+            (sink, ObservabilitySink, "sink"),
+            (codec, AggregateCodec, "codec"),
+            (provenance, ProvenanceRecorder, "provenance"),
+        ):
+            if value is not None:
+                _check_type(value, kind, name)
+        _check_type(strict_provenance, bool, "strict_provenance")
+        self._backend = backend if backend is not None else AsyncExecutionBackend()
         self._sink = sink if sink is not None else NullObservabilitySink()
         self._observed = type(self._sink) is not NullObservabilitySink
         self._codec = codec if codec is not None else EvidenceCodec()
+        self._provenance = provenance
+        self._strict_provenance = strict_provenance
+        self._timeout = validated_timeout("timeout", timeout)
+
+    @property
+    def backend(self) -> ExecutionBackend:
+        """The backend every parse runs on."""
+        return self._backend
 
     @property
     def sink(self) -> ObservabilitySink:
@@ -87,6 +134,11 @@ class ParseEngine:
         """The codec used by `serialize` and `deserialize`."""
         return self._codec
 
+    @property
+    def provenance(self) -> ProvenanceRecorder | None:
+        """The recorder receiving provenance records, if any."""
+        return self._provenance
+
     async def _emit(
         self,
         name: str,
@@ -97,7 +149,7 @@ class ParseEngine:
         if self._observed:
             await publish(
                 self._sink,
-                LifecycleEvent(
+                event=LifecycleEvent(
                     name,
                     parser_name=parser.name,
                     partition_id=partition_id,
@@ -105,55 +157,68 @@ class ParseEngine:
                 ),
             )
 
-    async def parse(
-        self,
-        parser: Parser[Aggregate],
-        source: object,
-        context: ParseContext | None = None,
-        *,
-        continue_on_error: bool = False,
-    ) -> ParseResult:
-        """Parse one input and fill in missing evidence from the context.
+    async def parse(self, request: ParseRequest) -> ParseResult:
+        """Run one parse on the backend and fill in missing evidence.
 
         Events whose evidence already names the source, parser, version,
         partition and correlation are returned unchanged; missing fields are
-        filled from ``context`` and the parser identity.
+        filled from the request's context and the parser identity.
 
         Args:
-            parser: Parser to run.
-            source: Input value accepted by ``parser``.
-            context: Caller-supplied source, correlation, partition and offset.
-            continue_on_error: Return a result containing a
-                `ParseIssue` instead of raising
-                when the parser fails.
+            request: The parser, source and context.
 
         Returns:
             The enriched parse result.
 
         Raises:
-            Exception: Any parser exception when ``continue_on_error`` is
-                false. Cancellation always propagates.
+            TypeError: If ``request`` is not a `ParseRequest` or the parser
+                does not return a `ParseResult`.
+            TimeoutError: If the parse outlasts the engine's ``timeout``.
+            ProvenanceError: If the recorder fails and provenance is strict.
+            Exception: Whatever the parser or backend raises. Cancellation
+                always propagates.
         """
-        return await self._parse(parser, source, context, continue_on_error, None)
+        _check_type(request, ParseRequest, "request")
+        return await self._parse(request, continue_on_error=False, input_index=None)
 
     async def _parse(
         self,
-        parser: Parser[Aggregate],
-        source: object,
-        context: ParseContext | None,
+        request: ParseRequest,
+        *,
         continue_on_error: bool,
         input_index: int | None,
+        record: bool = True,
     ) -> ParseResult:
+        parser, context = request.parser, request.context
         partition_id = context.partition_id if context else None
         await self._emit("ParserSelected", parser)
         await self._emit("ParseStarted", parser, partition_id)
+        started_at = datetime.now(UTC)
         try:
-            result = await parser.parse(source, context)
+            async with asyncio.timeout(self._timeout):
+                result = await self._backend.execute(request)
+            if not isinstance(result, ParseResult):
+                raise TypeError(
+                    f"parser {parser.name!r} returned {type(result).__name__}, "
+                    "expected a ParseResult"
+                )
         except asyncio.CancelledError:
             await self._emit("ParseCancelled", parser, partition_id)
             raise
         except Exception as error:
             await self._emit("ParseFailed", parser, partition_id, error_type=type(error).__name__)
+            if record:
+                await self._record(
+                    ProvenanceRecord(
+                        parser_name=parser.name,
+                        parser_version=parser.version,
+                        context=context,
+                        started_at=started_at,
+                        completed_at=datetime.now(UTC),
+                        error=error,
+                    ),
+                    raising=continue_on_error,
+                )
             if not continue_on_error:
                 raise
             return ParseResult(
@@ -186,7 +251,42 @@ class ParseEngine:
             await self._emit(
                 "ParseCompleted", parser, partition_id, event_count=len(enriched.events)
             )
+        if record:
+            await self._record(
+                ProvenanceRecord(
+                    parser_name=parser.name,
+                    parser_version=parser.version,
+                    context=context,
+                    started_at=started_at,
+                    completed_at=datetime.now(UTC),
+                    result=enriched,
+                ),
+                raising=True,
+            )
         return enriched
+
+    async def _record(self, record: ProvenanceRecord, *, raising: bool) -> None:
+        """Hand ``record`` to the recorder under the engine's provenance policy.
+
+        A failure is logged unless provenance is strict and ``raising`` is
+        true; ``raising`` is false while a parse error is already propagating.
+        """
+        recorder = self._provenance
+        if recorder is None:
+            return
+        try:
+            await recorder.record(record)
+        except Exception as error:
+            if self._strict_provenance and raising:
+                raise ProvenanceError(
+                    f"provenance recorder {type(recorder).__name__} failed for parser "
+                    f"{record.parser_name!r}"
+                ) from error
+            _PROVENANCE_LOGGER.exception(
+                "provenance recorder %s failed for parser %s",
+                type(recorder).__name__,
+                record.parser_name,
+            )
 
     @staticmethod
     def _enrich(
@@ -245,53 +345,17 @@ class ParseEngine:
             llm_result=result.llm_result,
         )
 
-    async def parse_iter(
-        self,
-        parser: Parser[Aggregate],
-        sources: Iterable[object] | AsyncIterable[object],
-        *,
-        context: ParseContext | None = None,
-        continue_on_error: bool = False,
-    ) -> AsyncIterator[ParseResult]:
-        """Parse inputs one at a time, yielding each result in input order.
+    async def parse_stream(self, request: BatchParseRequest) -> AsyncIterator[ParseResult]:
+        """Parse a stream of inputs, yielding each result as soon as it is ready.
+
+        At most ``request.max_concurrency`` parses are in flight and inputs
+        are read only when there is room, so a slow consumer slows the
+        producer. With one parse in flight results arrive in input order;
+        with more, in completion order. Closing or cancelling the iterator
+        cancels outstanding parses and consumes their outcomes.
 
         Args:
-            parser: Parser to run for every input.
-            sources: Synchronous or asynchronous iterable of inputs.
-            context: Context applied to every input.
-            continue_on_error: See `parse`.
-
-        Yields:
-            One enriched result per input. Issues recorded with
-            ``continue_on_error`` carry the input's zero-based ``input_index``.
-        """
-        index = 0
-        async for source in _iterate(sources):
-            yield await self._parse(parser, source, context, continue_on_error, index)
-            index += 1
-
-    async def parse_async_iter(
-        self,
-        parser: Parser[Aggregate],
-        sources: Iterable[object] | AsyncIterable[object],
-        *,
-        max_concurrency: int = 1,
-        context: ParseContext | None = None,
-        continue_on_error: bool = False,
-    ) -> AsyncIterator[ParseResult]:
-        """Parse inputs concurrently with a bound on outstanding work.
-
-        At most ``max_concurrency`` inputs are parsed at once. With more than
-        one, results are yielded in completion order. Closing or cancelling
-        the iterator cancels outstanding parses and consumes their outcomes.
-
-        Args:
-            parser: Parser to run; it must be parallel-safe when
-                ``max_concurrency`` is greater than one.
-            sources: Synchronous or asynchronous iterable of inputs.
-            max_concurrency: Maximum number of parses in flight.
-            context: Context applied to every input.
-            continue_on_error: See `parse`.
+            request: The parser, the inputs and the batch policy.
 
         Yields:
             One enriched result per input. Issues recorded with
@@ -299,87 +363,42 @@ class ParseEngine:
             which identifies the input when results arrive out of order.
 
         Raises:
-            ValueError: If ``max_concurrency`` is not a positive integer.
-            CapabilityError: If concurrency is requested for a parser that is
-                not parallel-safe.
+            TypeError: If ``request`` is not a `BatchParseRequest` or an
+                input is not a `ParseInput`.
+            Exception: The first failure when ``continue_on_error`` is false.
         """
-        if type(max_concurrency) is not int or max_concurrency < 1:
-            raise ValueError("max_concurrency must be a positive integer")
-        if max_concurrency > 1:
-            parser.capabilities.require_parallel_safe()
-        inputs = _iterate(sources)
-        pending: set[asyncio.Task[ParseResult]] = set()
-        exhausted = False
-        index = 0
-        try:
-            while True:
-                while not exhausted and len(pending) < max_concurrency:
-                    try:
-                        source = await anext(inputs)
-                    except StopAsyncIteration:
-                        exhausted = True
-                    else:
-                        pending.add(
-                            asyncio.create_task(
-                                self._parse(parser, source, context, continue_on_error, index)
-                            )
-                        )
-                        index += 1
-                if not pending:
-                    return
-                completed, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                for task in completed:
-                    pending.remove(task)
-                    yield task.result()
-        except asyncio.CancelledError:
-            await self._emit("ParseCancelled", parser)
-            raise
-        finally:
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
-            await inputs.aclose()
+        async with self._indexed(request) as results:
+            async for _, result in results:
+                yield result
 
-    async def parse_many(
-        self,
-        parser: Parser[Aggregate],
-        sources: Iterable[object] | AsyncIterable[object],
-        *,
-        context: ParseContext | None = None,
-        continue_on_error: bool = False,
-    ) -> tuple[ParseResult, ...]:
-        """Parse a finite batch sequentially and return every result.
+    async def parse_batch(self, request: BatchParseRequest) -> tuple[ParseResult, ...]:
+        """Parse a finite batch and return every result in input order.
+
+        Concurrency, back pressure and error handling are those of
+        `parse_stream`.
 
         Args:
-            parser: Parser to run for every input.
-            sources: Synchronous or asynchronous iterable of inputs.
-            context: Context applied to every input.
-            continue_on_error: See `parse`.
+            request: The parser, the inputs and the batch policy.
 
         Returns:
-            The enriched results in input order. Issues recorded with
-            ``continue_on_error`` carry the input's zero-based ``input_index``.
+            The enriched results in input order.
         """
-        return tuple(
-            [
-                result
-                async for result in self.parse_iter(
-                    parser, sources, context=context, continue_on_error=continue_on_error
-                )
-            ]
-        )
+        async with self._indexed(request) as results:
+            collected = [item async for item in results]
+        collected.sort(key=lambda item: item[0])
+        return tuple(result for _, result in collected)
+
+    def _indexed(self, request: BatchParseRequest) -> _IndexedResults:
+        _check_type(request, BatchParseRequest, "request")
+        return _IndexedResults(self, request)
 
     async def aggregate[AggregateT: Aggregate](
-        self,
-        parser: Parser[AggregateT],
-        events: Iterable[ParsedEvent] | AsyncIterable[ParsedEvent],
+        self, request: AggregateRequest[AggregateT]
     ) -> tuple[AggregateT, ...]:
         """Aggregate events with the parser's `Parser.aggregator`.
 
         Args:
-            parser: Parser whose events are aggregated.
-            events: Events of one source document, in source order.
+            request: The parser and the events of one source document.
 
         Returns:
             The aggregates; lossless `EvidenceAggregate` items by default.
@@ -387,18 +406,16 @@ class ParseEngine:
         Raises:
             CapabilityError: If the parser is not aggregatable.
         """
-        return await self._observe_aggregation(parser, lambda: parser.aggregate(events))
+        parser = request.parser
+        return await self._observe_aggregation(parser, lambda: parser.aggregate(request.events))
 
     async def merge_aggregates[AggregateT: Aggregate](
-        self,
-        parser: Parser[AggregateT],
-        partials: Iterable[Aggregate] | AsyncIterable[Aggregate],
+        self, request: MergeRequest[AggregateT]
     ) -> tuple[AggregateT, ...]:
         """Combine aggregates of distinct source documents.
 
         Args:
-            parser: Parser that produced the aggregates.
-            partials: Aggregates to combine.
+            request: The parser and the aggregates to combine.
 
         Returns:
             The combined aggregates.
@@ -407,7 +424,10 @@ class ParseEngine:
             CapabilityError: If the parser is not aggregatable or the
                 aggregates split one source document.
         """
-        return await self._observe_aggregation(parser, lambda: parser.merge_aggregates(partials))
+        parser = request.parser
+        return await self._observe_aggregation(
+            parser, lambda: parser.merge_aggregates(request.aggregates)
+        )
 
     async def _observe_aggregation[AggregateT: Aggregate](
         self,
@@ -428,27 +448,18 @@ class ParseEngine:
         await self._emit("AggregationCompleted", parser, aggregate_count=len(result))
         return result
 
-    async def materialize(
-        self,
-        parser: Parser[Aggregate],
-        source: object,
-        aggregates: Iterable[Aggregate],
-        context: ParseContext | None = None,
-    ) -> tuple[ParsedEvent, ...]:
+    async def materialize(self, request: MaterializeRequest) -> tuple[ParsedEvent, ...]:
         """Rebuild every original event from lossless aggregates and verify it.
 
-        When the parser's aggregator requires the source, ``source`` is parsed
-        again with ``context``; otherwise the events retained in the
-        aggregates are used. The aggregates are rebuilt from those candidate
-        events and must match exactly, including their SHA-256 checksums.
+        When the parser's aggregator requires the source, the source is
+        parsed again on the backend; that verification parse is not recorded
+        as provenance. Otherwise the events retained in the aggregates are
+        used. The aggregates are rebuilt from those candidate events and must
+        match exactly, including their SHA-256 checksums.
 
         Args:
-            parser: Parser that produced the aggregates.
-            source: The original input.
-            aggregates: Every aggregate of the source document.
-            context: Context of the original parse. Defaults to one carrying
-                only the aggregates' ``source_id``; pass the original context
-                when it also set partition or correlation identifiers.
+            request: The parser, the original source, its aggregates and the
+                original context.
 
         Returns:
             The verified original events in source order.
@@ -457,7 +468,8 @@ class ParseEngine:
             CapabilityError: If the parser's aggregator is lossy.
             IntegrityError: If the events do not reproduce the aggregates.
         """
-        selected = tuple(aggregates)
+        parser = request.parser
+        selected = tuple(request.aggregates)
         aggregator = parser.aggregator
         if not aggregator.lossless:
             raise CapabilityError(
@@ -467,13 +479,20 @@ class ParseEngine:
         try:
             events = None
             if aggregator.requires_source:
+                context = request.context
                 if context is None:
                     source_id = getattr(selected[0], "source_id", None) if selected else None
                     context = ParseContext(
                         source_id=source_id if isinstance(source_id, str) else None
                     )
-                events = (await self.parse(parser, source, context)).events
-            result = await aggregator.materialize(selected, events)
+                parsed = await self._parse(
+                    ParseRequest(parser=parser, source=request.source, context=context),
+                    continue_on_error=False,
+                    input_index=None,
+                    record=False,
+                )
+                events = parsed.events
+            result = await aggregator.materialize(selected, events=events)
         except asyncio.CancelledError:
             await self._emit("MaterializeCancelled", parser)
             raise
@@ -508,3 +527,70 @@ class ParseEngine:
             SerializationError: If ``data`` is not a valid document.
         """
         return await self._codec.decode(data)
+
+
+class _IndexedResults:
+    """Bounded, cancellable stream of ``(input_index, result)`` pairs of one batch.
+
+    Used as an asynchronous context manager so that outstanding parses are
+    cancelled and awaited however the consumer stops.
+    """
+
+    def __init__(self, engine: ParseEngine, request: BatchParseRequest) -> None:
+        self._engine = engine
+        self._request = request
+        self._inputs = _iterate(request.inputs)
+        self._pending: set[asyncio.Task[tuple[int, ParseResult]]] = set()
+        self._results = self._produce()
+
+    async def __aenter__(self) -> AsyncIterator[tuple[int, ParseResult]]:
+        return self._results
+
+    async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        await self._results.aclose()
+        for task in self._pending:
+            task.cancel()
+        if self._pending:
+            await asyncio.gather(*self._pending, return_exceptions=True)
+        await self._inputs.aclose()
+        if exc_type is asyncio.CancelledError:
+            await self._engine._emit("ParseCancelled", self._request.parser)
+
+    async def _next_request(self) -> ParseRequest | None:
+        try:
+            item = await anext(self._inputs)
+        except StopAsyncIteration:
+            return None
+        if not isinstance(item, ParseInput):
+            raise TypeError("batch inputs must be ParseInput items")
+        return ParseRequest(parser=self._request.parser, source=item.source, context=item.context)
+
+    async def _one(self, index: int, request: ParseRequest) -> tuple[int, ParseResult]:
+        result = await self._engine._parse(
+            request,
+            continue_on_error=self._request.continue_on_error,
+            input_index=index,
+        )
+        return index, result
+
+    async def _produce(self) -> AsyncGenerator[tuple[int, ParseResult], None]:
+        limit = self._request.max_concurrency
+        index = 0
+        exhausted = False
+        while True:
+            while not exhausted and len(self._pending) < limit:
+                request = await self._next_request()
+                if request is None:
+                    exhausted = True
+                elif limit == 1:
+                    yield await self._one(index, request)
+                    index += 1
+                else:
+                    self._pending.add(asyncio.create_task(self._one(index, request)))
+                    index += 1
+            if not self._pending:
+                return
+            completed, _ = await asyncio.wait(self._pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in completed:
+                self._pending.remove(task)
+                yield task.result()

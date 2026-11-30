@@ -25,7 +25,7 @@ print(summary.text, summary.calls)
   by them; counts and lines in the report come from the evidence.
 - A batch that cannot be repaired within `max_revisions` (default 2) raises
   `SummaryValidationError`. Never catch it to return the draft instead.
-- `summarize_result(result, aggregates)` returns a copy of the result with
+- `summarize_result(result, aggregates=aggregates)` returns a copy of the result with
   the report in `llm_result`.
 
 | Option | Default |

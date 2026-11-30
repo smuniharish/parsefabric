@@ -11,8 +11,7 @@ and [Codecs](https://parsefabric.readthedocs.io/en/latest/extending/codecs/).
 | Base class | Use it for |
 | --- | --- |
 | `DeterministicParser(patterns, name=..., version=...)` | Line-by-line pattern matching; no subclass needed |
-| `Parser` | Any other format, with the capabilities you can promise |
-| `AsyncParser` | Parsing that awaits I/O, such as a service call |
+| `Parser` | Any other format, including parsing that awaits I/O such as a service call; `parse` is already a coroutine |
 | `SemanticParser` | Interpretation by a `LanguageModel` or other non-reproducible logic |
 
 ## Capabilities
@@ -53,8 +52,9 @@ new attribute or a different severity.
 - Subclass `Aggregator[YourAggregate]`; implement `async aggregate(events)`
   and `async merge(partials)`. Both accept iterables and async iterables.
 - Merging a complete set of aggregates returns it unchanged.
-- Set `lossless = True` only if `materialize` rebuilds every original event,
-  and `requires_source = True` if it needs the events of a fresh parse.
+- Set `lossless = True` only if `materialize(aggregates, *, events=None)`
+  rebuilds every original event, and `requires_source = True` if it needs
+  the events of a fresh parse, passed as `events=`.
 - Aggregates are frozen `Aggregate` subclasses with JSON fields. Keep
   aggregators free of per-run state: a parser builds one and reuses it.
 - Give a parser the aggregator by overriding `build_aggregator`.

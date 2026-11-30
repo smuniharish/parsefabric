@@ -5,7 +5,13 @@ Run: python examples/mixed_content.py
 
 import asyncio
 
-from parsefabric import ParseContext, ParseEngine
+from parsefabric import (
+    AggregateRequest,
+    MaterializeRequest,
+    ParseContext,
+    ParseEngine,
+    ParseRequest,
+)
 from parsefabric.builtins import (
     ApplicationLogParser,
     JSONParser,
@@ -38,7 +44,7 @@ async def main() -> None:
     )
     engine = ParseEngine()
     context = ParseContext(source_id="incident.md")
-    result = await engine.parse(parser, INCIDENT, context)
+    result = await engine.parse(ParseRequest(parser=parser, source=INCIDENT, context=context))
     for event in result.events:
         evidence = event.evidence
         attributes = event.attributes
@@ -55,9 +61,11 @@ async def main() -> None:
             f"{evidence.parser_name:<16} {detail}"
         )
 
-    aggregates = await engine.aggregate(parser, result.events)
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     print("aggregates:", sorted({(a.event_type, a.parser_name) for a in aggregates}))
-    restored = await engine.materialize(parser, INCIDENT, aggregates, context)
+    restored = await engine.materialize(
+        MaterializeRequest(parser=parser, source=INCIDENT, aggregates=aggregates, context=context)
+    )
     print("every event rebuilt:", restored == result.events)
 
 

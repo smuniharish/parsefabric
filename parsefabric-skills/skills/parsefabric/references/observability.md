@@ -8,11 +8,10 @@ own telemetry. The full guide is
 
 | Events | Emitted by | Attributes |
 | --- | --- | --- |
-| `ParserSelected`, `ParseStarted`, `ParseCompleted`, `ParseFailed`, `ParseCancelled` | `ParseEngine` parse methods | `event_count` or `error_type` |
+| `ParserSelected`, `ParseStarted`, `ParseCompleted`, `ParseFailed`, `ParseCancelled` | `ParseEngine.parse`, `parse_stream` and `parse_batch`, on every backend | `event_count` or `error_type` |
 | `PatternMatched` | `ParseEngine`, once per pattern with matches | `pattern_name`, `match_count` |
 | `PartitionCompleted` | `ParseEngine`, when the context has a `partition_id` | `event_count` |
 | `Aggregation*`, `Materialize*` | `aggregate`, `merge_aggregates`, `materialize` | `aggregate_count`, `event_count` or `error_type` |
-| `Execution*` | Execution backends | `error_type` on failure |
 
 Events carry no parsed content, so telemetry does not leak the data you parse.
 
@@ -24,18 +23,17 @@ All are in `parsefabric.observability`.
 | --- | --- |
 | `NullObservabilitySink` | Nowhere; the default |
 | `LoggingObservabilitySink(logger=None)` | structlog, as `parsefabric.lifecycle` records |
-| `OpenTelemetryObservabilitySink(tracer=None)` | OpenTelemetry spans named `parsefabric.parse`, `parsefabric.execution`, `parsefabric.aggregation` and `parsefabric.materialize` |
+| `OpenTelemetryObservabilitySink(tracer=None)` | OpenTelemetry spans named `parsefabric.parse`, `parsefabric.aggregation` and `parsefabric.materialize` |
 | `CompositeObservabilitySink([...])` | Several sinks |
 
-Pass a sink to `ParseEngine(sink)`, to execution backends, and to
-`LinePartitioner`:
+Pass a sink as `ParseEngine(sink=...)` and `LinePartitioner(sink=...)`:
 
 <!-- docs-test: skip -->
 ```python
 from parsefabric import ParseEngine
 from parsefabric.observability import OpenTelemetryObservabilitySink
 
-engine = ParseEngine(OpenTelemetryObservabilitySink(provider.get_tracer("log-ingest")))
+engine = ParseEngine(sink=OpenTelemetryObservabilitySink(provider.get_tracer("log-ingest")))
 ```
 
 ## Rules
@@ -46,5 +44,8 @@ engine = ParseEngine(OpenTelemetryObservabilitySink(provider.get_tracer("log-ing
 - `opentelemetry-api` and `structlog` are core dependencies; the SDK and an
   exporter, such as `opentelemetry-exporter-otlp-proto-http`, are the
   application's.
+- Lifecycle events are telemetry. For durable lineage of which parser
+  produced which events, use a provenance recorder; see
+  [provenance.md](provenance.md).
 - To send events somewhere else, subclass `ObservabilitySink`; the
   parsefabric-extend skill covers that.

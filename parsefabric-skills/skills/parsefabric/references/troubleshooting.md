@@ -14,6 +14,10 @@ Read this when parsing, storage or summaries fail. The full list is
 | `RuntimeWarning: coroutine ... was never awaited` | An async method was called without `await` | Await it; in synchronous code, wrap the entry point in `asyncio.run` |
 | An expected event is missing | The input did not match the parser's patterns | Check `result.errors` and `unparsed` events, or choose another parser |
 | A code language is not detected | Tree-sitter grammars are downloaded on first use, which fails offline | Run `await TreeSitterCodeDetector().prepare()` while building the image, or pass `code_detector=None` |
+| `ExecutionError` from a process backend | The `ParseRequest` (parser, source or context) cannot be pickled | Use module-level parser classes and plain context values |
+| `TimeoutError` | The parse, including time waiting for a worker, exceeded `ParseEngine(timeout=...)` | Raise the timeout or `max_workers`; running thread or process work is not stopped |
+| `ProvenanceError` | The provenance recorder failed while `strict_provenance=True` | Fix the recorder or its store; without strict mode failures are only logged on `parsefabric.provenance` |
+| `TypeError` from a `BatchParseRequest` | An input is a bare string, not a `ParseInput` | Wrap each source as `ParseInput(source, context)` |
 | `BrokenProcessPool` | A process worker died | Shut down the backend, create a new one, and decide whether repeating the work is safe |
 | `SummaryValidationError` | The model could not produce a supported summary within `max_revisions` | Use a stronger model, smaller `max_aggregates`, or a higher `max_revisions`; never return the rejected draft |
 

@@ -7,6 +7,7 @@ import pytest
 
 from parsefabric.engine import ParseEngine
 from parsefabric.errors import ParseError
+from parsefabric.requests import MaterializeRequest
 from tests.support.grouped import rows
 
 
@@ -94,7 +95,9 @@ async def test_mixed_custom_and_builtin_routes_in_both_modes(
         for _, message, _, _ in sql_entries
     )
     assert sql_entries[0][2].split(",")[:2] == [str(sql_lines[0]), str(sql_lines[1])]
-    restored = await ParseEngine().materialize(parser, source, documents)
+    restored = await ParseEngine().materialize(
+        MaterializeRequest(parser=parser, source=source, aggregates=documents)
+    )
     assert restored == result.events
     assert restored[2].attributes["sql"] == result.events[2].attributes["sql"]
 

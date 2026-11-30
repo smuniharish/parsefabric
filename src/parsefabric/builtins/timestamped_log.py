@@ -72,7 +72,7 @@ class TimestampedLogParser(Parser):
         return ParserCapabilities(deterministic=True, parallel_safe=True, aggregatable=True)
 
     @override
-    async def parse(self, source: object, context: ParseContext | None = None) -> ParseResult:
+    async def parse(self, source: object, *, context: ParseContext | None = None) -> ParseResult:
         text = source_text(source, "timestamped log parser")
         offset = context.source_offset if context and context.source_offset else 0
         events: list[ParsedEvent] = []

@@ -1,16 +1,21 @@
-"""Run the same parser on the event loop, in threads, in processes and a custom backend.
+"""Run the same parser on the event loop, in threads, in processes and on custom backends.
+
+The engine hands every parse to its backend's ``execute``; the backend only
+decides where the parse runs.
 
 Run: python examples/execution_backends.py
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable, Coroutine
-from typing import Any, overload
+from concurrent.futures import ThreadPoolExecutor
+from typing import override
 
+from parsefabric import BatchParseRequest, ParseEngine, ParseInput, ParseRequest, ParseResult
 from parsefabric.builtins import ApplicationLogParser
 from parsefabric.execution import (
     AsyncExecutionBackend,
     ExecutionBackend,
+    ExecutorBackend,
     ProcessExecutionBackend,
     ThreadExecutionBackend,
 )
@@ -19,31 +24,26 @@ LINES = [f"order {number} payment timed out" for number in range(1, 9)]
 
 
 class AuditedBackend(ExecutionBackend):
-    """Count submissions, then delegate to another backend."""
+    """A custom backend: count the parses it runs, then delegate to another backend."""
 
     def __init__(self, delegate: ExecutionBackend) -> None:
-        super().__init__()
         self._delegate = delegate
-        self.submitted = 0
+        self.executed: list[str] = []
 
-    @overload
-    async def run[R](
-        self,
-        function: Callable[..., Coroutine[Any, Any, R] | Awaitable[R]],
-        /,
-        *args: object,
-        **kwargs: object,
-    ) -> R: ...
+    @override
+    async def execute(self, request: ParseRequest) -> ParseResult:
+        self.executed.append(request.parser.name)
+        return await self._delegate.execute(request)
 
-    @overload
-    async def run[R](self, function: Callable[..., R], /, *args: object, **kwargs: object) -> R: ...
-
-    async def run(self, function: Callable[..., Any], /, *args: object, **kwargs: object) -> Any:
-        self.submitted += 1
-        return await self._delegate.run(function, *args, **kwargs)
-
+    @override
     async def shutdown(self) -> None:
         await self._delegate.shutdown()
+
+
+def batch(parser: ApplicationLogParser) -> BatchParseRequest:
+    return BatchParseRequest(
+        parser=parser, inputs=[ParseInput(line) for line in LINES], max_concurrency=4
+    )
 
 
 async def main() -> None:
@@ -53,20 +53,23 @@ async def main() -> None:
         AsyncExecutionBackend(),
         ThreadExecutionBackend(max_workers=2),
         ProcessExecutionBackend(max_workers=2),
+        # Any concurrent.futures.Executor; the backend owns and shuts it down.
+        ExecutorBackend(ThreadPoolExecutor(max_workers=2, thread_name_prefix="parse")),
     ):
         async with backend:
-            results[type(backend).__name__] = await backend.run(parser.parse, LINES[0])
-    for name, result in results.items():
-        print(f"{name:<24} {[event.event_type for event in result.events]}")
+            engine = ParseEngine(backend=backend)
+            results[type(backend).__name__] = await engine.parse_batch(batch(parser))
+    for name, batch_results in results.items():
+        events = [event.event_type for result in batch_results for event in result.events]
+        print(f"{name:<24} {len(batch_results)} inputs, events {sorted(set(events))}")
     first, *others = results.values()
     print("identical results:", all(result == first for result in others))
 
     async with AuditedBackend(ProcessExecutionBackend(max_workers=2)) as audited:
-        events = [
-            len(result.events) async for result in audited.map(parser.parse, LINES, max_in_flight=4)
-        ]
-    print(f"mapped {len(events)} inputs, {sum(events)} events")
-    print(f"audited submissions: {audited.submitted}")
+        engine = ParseEngine(backend=audited)
+        counts = [len(result.events) async for result in engine.parse_stream(batch(parser))]
+    print(f"streamed {len(counts)} inputs, {sum(counts)} events")
+    print(f"audited executions: {len(audited.executed)} by {sorted(set(audited.executed))}")
 
 
 if __name__ == "__main__":

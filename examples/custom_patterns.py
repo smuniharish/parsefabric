@@ -6,7 +6,7 @@ Run: python examples/custom_patterns.py
 import asyncio
 import re
 
-from parsefabric import DeterministicParser, ParseContext, ParseEngine
+from parsefabric import DeterministicParser, ParseContext, ParseEngine, ParseRequest
 from parsefabric.patterns import ExactPattern, PredicatePattern, RegexPattern
 
 DEPLOY_LOG = """\
@@ -63,7 +63,7 @@ async def main() -> None:
     context = ParseContext(source_id="deploy.log")
     parser = build_parser()
     print("patterns in evaluation order:", [p.name for p in parser.patterns])
-    result = await engine.parse(parser, DEPLOY_LOG, context)
+    result = await engine.parse(ParseRequest(parser=parser, source=DEPLOY_LOG, context=context))
     for event in result.events:
         print(
             f"line {event.evidence.line_number}: {event.event_type:<12} "
@@ -71,13 +71,15 @@ async def main() -> None:
         )
     print("matches:", {s.pattern_name: s.matches for s in result.pattern_statistics})
 
-    first_only = await engine.parse(build_parser(first_match_only=True), DEPLOY_LOG, context)
+    first_only = await engine.parse(
+        ParseRequest(parser=build_parser(first_match_only=True), source=DEPLOY_LOG, context=context)
+    )
     print("events with first_match_only:", len(first_only.events))
 
     parser.register_pattern(
         RegexPattern("finished", r"finished$", event_type="completion", priority=5)
     )
-    extended = await engine.parse(parser, DEPLOY_LOG, context)
+    extended = await engine.parse(ParseRequest(parser=parser, source=DEPLOY_LOG, context=context))
     print("events after register_pattern:", len(extended.events))
 
 

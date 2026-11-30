@@ -13,15 +13,17 @@ any example with `uv run python examples/<name>.py`.
 | Example | Shows |
 | --- | --- |
 | [`quickstart.py`](quickstart.py) | Parse one log line and read each event's evidence |
+| [`request_api.py`](request_api.py) | Every engine operation as a request: parse, batch, stream, `continue_on_error`, the engine timeout, aggregate, merge and materialize |
 | [`custom_patterns.py`](custom_patterns.py) | Build a parser from regex, exact-value and predicate patterns |
 | [`builtin_parsers.py`](builtin_parsers.py) | JSON, Python tracebacks, command output (jc) and timestamped logs |
 | [`mixed_content.py`](mixed_content.py) | Route a mixed document to existing parsers, with code and fence detection |
 | [`aggregation.py`](aggregation.py) | Lossless aggregation, the wire format, materialization and compression |
 | [`streaming.py`](streaming.py) | Incremental and concurrent parsing with tolerated failures |
-| [`execution_backends.py`](execution_backends.py) | The same parser on the event loop, threads, processes and a custom backend |
-| [`partitioning.py`](partitioning.py) | Partition a large log, parse it in processes and verify parity |
+| [`execution_backends.py`](execution_backends.py) | `ParseEngine(backend=...)` on the event loop, threads, processes, an `ExecutorBackend` and a custom `ExecutionBackend` subclass |
+| [`partitioning.py`](partitioning.py) | Partition a large log, parse the partitions with `parse_batch` in processes and verify parity |
 | [`custom_parser.py`](custom_parser.py) | An application-defined parser, the registry and retained-event aggregation |
 | [`observability.py`](observability.py) | Lifecycle events as OpenTelemetry spans and structlog records |
+| [`provenance_agxai.py`](provenance_agxai.py) | Parse provenance with the default agxai runtime, a custom agxai `ProvenanceStore` and `XAIPlugin`, a custom `ProvenanceRecorder`, and with provenance disabled (needs the `agxai` extra) |
 | [`custom_sql.py`](custom_sql.py) | A SQLGlot statement parser with grouped, lossless evidence (needs `sqlglot`) |
 | [`mixed_custom_and_builtin.py`](mixed_custom_and_builtin.py) | The SQL parser routed alongside built-in parsers over three files (needs `sqlglot`) |
 | [`langchain_agent.py`](langchain_agent.py) | Parsers as a LangGraph node and a LangChain tool (needs the `langchain` extra and `langgraph`) |

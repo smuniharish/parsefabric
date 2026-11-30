@@ -22,7 +22,7 @@ A detector for SQL statements and shell prompts:
 import asyncio
 import re
 
-from parsefabric import ParseEngine
+from parsefabric import ParseEngine, ParseRequest
 from parsefabric.builtins import CodeDetector, MixedContentParser
 from parsefabric.testing import check_code_detector
 
@@ -45,11 +45,11 @@ class RuleCodeDetector(CodeDetector):
 async def main() -> None:
     await check_code_detector(
         RuleCodeDetector(),
-        {"SELECT 1": "sql", "$ ls -la": "shell", "the payment failed": None},
+        expected={"SELECT 1": "sql", "$ ls -la": "shell", "the payment failed": None},
     )
     parser = MixedContentParser(code_detector=RuleCodeDetector())
     text = "query failed:\nSELECT id FROM orders WHERE total > 10\n"
-    result = await ParseEngine().parse(parser, text)
+    result = await ParseEngine().parse(ParseRequest(parser=parser, source=text))
     for event in result.events:
         print(event.event_type, event.attributes.get("language"))
 
@@ -62,6 +62,6 @@ other None
 code sql
 ```
 
-`check_code_detector(detector, expected)` checks that each sample is
+`check_code_detector(detector, expected=...)` checks that each sample is
 detected as the expected language, or `None`, and that repeating a sample
 repeats the answer.

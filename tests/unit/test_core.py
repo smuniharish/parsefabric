@@ -104,6 +104,15 @@ def test_aggregate_rejects_mismatched_merge() -> None:
         one.merge(two)
 
 
+def test_aggregate_merge_adds_counts_and_widens_the_time_range() -> None:
+    early, late = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 3, 1, tzinfo=UTC)
+    one = CountAggregate("event", 2, early, early, {"code": "x"})
+    two = CountAggregate("event", 3, late, late, {"code": "x"})
+    assert one.merge(two) == CountAggregate("event", 5, early, late, {"code": "x"})
+    untimed = CountAggregate("event", 1, None, None, {"code": "x"})
+    assert untimed.merge(untimed) == CountAggregate("event", 2, None, None, {"code": "x"})
+
+
 def test_aggregate_merge_distinguishes_json_booleans_from_numbers() -> None:
     boolean = CountAggregate("event", 1, None, None, {"value": True})
     number = CountAggregate("event", 1, None, None, {"value": 1})

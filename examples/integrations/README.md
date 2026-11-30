@@ -13,8 +13,8 @@ and return a versioned `ParseResult` document.
 
 | File | Purpose |
 | --- | --- |
-| [`celery_backend.py`](celery_backend.py) | Celery app, worker task and an `ExecutionBackend` that submits jobs |
-| [`celery_example.py`](celery_example.py) | Checks remote results, failure propagation and cleanup |
+| [`celery_backend.py`](celery_backend.py) | Celery app, a worker task with its own parser registry, and a custom `ExecutionBackend` whose `execute` sends each request to the workers without blocking the event loop |
+| [`celery_example.py`](celery_example.py) | Runs `ParseEngine(backend=CeleryExecutionBackend())` and checks remote results, failure propagation and cleanup |
 | [`spark_batch.py`](spark_batch.py) | Bounded Spark batch adapter |
 | [`spark_example.py`](spark_example.py) | Checks parity, rejection of unknown jobs and a throughput sample |
 | [`flink_backend.py`](flink_backend.py) | Bounded PyFlink DataStream job and result reader |

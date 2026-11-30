@@ -59,6 +59,7 @@ class Parser(ABC, Generic[AggregateT_co]):
     async def parse(
         self,
         source: object,
+        *,
         context: ParseContext | None = None,
     ) -> ParseResult:
         """Parse one input.

@@ -21,6 +21,7 @@ EXAMPLES = Path(__file__).resolve().parent
 EXPECTED = EXAMPLES / "expected"
 OFFLINE = (
     "quickstart.py",
+    "request_api.py",
     "custom_patterns.py",
     "builtin_parsers.py",
     "mixed_content.py",
@@ -30,6 +31,7 @@ OFFLINE = (
     "partitioning.py",
     "custom_parser.py",
     "observability.py",
+    "provenance_agxai.py",
     "custom_sql.py",
     "mixed_custom_and_builtin.py",
     "langchain_agent.py",

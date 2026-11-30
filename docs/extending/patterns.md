@@ -20,7 +20,7 @@ JSON-compatible.
 ```python
 import asyncio
 
-from parsefabric import ParseEngine
+from parsefabric import ParseEngine, ParseRequest
 from parsefabric.parser import DeterministicParser
 from parsefabric.patterns import Pattern, PatternMatch
 from parsefabric.testing import check_pattern
@@ -42,11 +42,11 @@ class HTTPStatusPattern(Pattern):
 
 async def main() -> None:
     pattern = HTTPStatusPattern("http_error")
-    check_pattern(pattern, "status=503 path=/pay", "status=200 path=/pay")
+    check_pattern(pattern, matching="status=503 path=/pay", other="status=200 path=/pay")
 
     parser = DeterministicParser([pattern], name="access")
     lines = "status=200 path=/\nstatus=404 path=/old\nstatus=503 path=/pay\n"
-    result = await ParseEngine().parse(parser, lines)
+    result = await ParseEngine().parse(ParseRequest(parser=parser, source=lines))
     for event in result.events:
         print(event.evidence.line_number, event.severity, event.attributes)
 
@@ -63,6 +63,6 @@ Pass your pattern anywhere a built-in pattern goes: to `DeterministicParser`,
 to `ApplicationLogParser(patterns=)`, to `CLIOutputParser(patterns=)` and as
 a route selector of `MixedContentParser`.
 
-`check_pattern(pattern, matching, other)` checks that the pattern describes
+`check_pattern(pattern, matching=..., other=...)` checks that the pattern describes
 itself, matches `matching` the same way every time, produces events of its
 event type and does not match `other`.

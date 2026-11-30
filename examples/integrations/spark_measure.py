@@ -33,7 +33,8 @@ def measure_batch(
 
     jobs = [make_job(source, context) for source, context in entries]
     expected = [
-        run_sync(ApplicationLogParser().parse(source, context)) for source, context in entries
+        run_sync(ApplicationLogParser().parse(source, context=context))
+        for source, context in entries
     ]
     started = clock()
     actual = parser.parse(jobs, partitions=2)

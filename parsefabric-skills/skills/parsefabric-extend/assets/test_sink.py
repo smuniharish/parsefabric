@@ -13,7 +13,7 @@ import asyncio
 
 from sink_template import BatchingSink
 
-from parsefabric import ParseEngine
+from parsefabric import ParseEngine, ParseRequest
 from parsefabric.builtins import ApplicationLogParser
 from parsefabric.testing import check_observability_sink
 
@@ -31,7 +31,8 @@ def test_sink_honors_the_contract() -> None:
 def test_close_delivers_buffered_events() -> None:
     async def parse() -> BatchingSink:
         sink = BatchingSink(batch_size=1000)
-        await ParseEngine(sink).parse(ApplicationLogParser(), "db timeout\n")
+        engine = ParseEngine(sink=sink)
+        await engine.parse(ParseRequest(parser=ApplicationLogParser(), source="db timeout\n"))
         assert not sink.sent
         await sink.close()
         return sink
