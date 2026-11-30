@@ -13,6 +13,7 @@ ProvenanceStore, MyStore())``.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, override
 
 from parsefabric.provenance import ProvenanceRecord, ProvenanceRecorder
@@ -32,6 +33,9 @@ except ImportError as error:  # pragma: no cover - requires an environment witho
     ) from error
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+    from typing import NoReturn
+
     from parsefabric.models import JSONValue, ParsedEvent
 
 __all__ = [
@@ -59,6 +63,56 @@ def _without_none(values: dict[str, JSONValue]) -> dict[str, JSONValue]:
     return {key: value for key, value in values.items() if value is not None}
 
 
+def _raise_primary(
+    error: BaseException, other: BaseException, *additional: BaseException
+) -> NoReturn:
+    causes = [other, *additional]
+    original = error.__cause__
+    if original is None and not error.__suppress_context__:
+        original = error.__context__
+    if original is not None and all(original is not cause for cause in causes):
+        causes.insert(0, original)
+    if len(causes) == 1:
+        raise error from causes[0]
+    raise error from BaseExceptionGroup("Additional provenance failures", causes)
+
+
+async def _wait_until_done[T](
+    operation: Callable[[], Awaitable[T]],
+) -> tuple[T, asyncio.CancelledError | None]:
+    # Capture BaseException inside the task so control-flow exceptions can be
+    # re-raised in the caller after shielded startup or cleanup has settled.
+    async def capture() -> T | BaseException:
+        try:
+            return await operation()
+        except BaseException as error:
+            return error
+
+    task = asyncio.create_task(capture())
+    cancellation: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.wait((task,))
+        except asyncio.CancelledError as error:
+            if cancellation is None:
+                cancellation = error
+    try:
+        outcome = task.result()
+    except asyncio.CancelledError as error:
+        outcome = error
+    if isinstance(outcome, BaseException):
+        if cancellation is not None:
+            _raise_primary(cancellation, outcome)
+        raise outcome
+    return outcome, cancellation
+
+
+def _cancelled(error: BaseException) -> bool:
+    if isinstance(error, BaseExceptionGroup):
+        return all(_cancelled(item) for item in error.exceptions)
+    return isinstance(error, (asyncio.CancelledError, GeneratorExit, KeyboardInterrupt))
+
+
 class AgxaiProvenanceRecorder(ProvenanceRecorder):
     """Record ParseFabric provenance as agxai evidence and lineage.
 
@@ -73,8 +127,9 @@ class AgxaiProvenanceRecorder(ProvenanceRecorder):
 
     When the parse runs inside an agxai run that is current in the calling
     context, such as an instrumented LangGraph node, records join that run;
-    otherwise each parse gets its own run, finished as failed when the parse
-    failed. Raw sources are never sent, and event attributes only with
+    otherwise recording starts its own run, finished according to the parse
+    and recording outcomes. Cancellation during recording finishes that run
+    as cancelled. Raw sources are never sent, and event attributes only with
     ``include_attributes``.
 
     agxai delivers evidence to its plugins and provenance links and runs to
@@ -119,22 +174,79 @@ class AgxaiProvenanceRecorder(ProvenanceRecorder):
             await self._record_into(run, record)
             return
         context = record.context
-        run = await self._runtime.start_run(
-            {
-                "metadata": _without_none(
-                    {
-                        "parsefabric_parser": record.parser_name,
-                        "parsefabric_parser_version": record.parser_version,
-                        "parsefabric_source_id": context.source_id if context else None,
-                        "parsefabric_correlation_id": context.correlation_id if context else None,
-                    }
-                )
-            }
+        run, start_cancelled = await _wait_until_done(
+            lambda: self._runtime.start_run(
+                {
+                    "metadata": _without_none(
+                        {
+                            "parsefabric_parser": record.parser_name,
+                            "parsefabric_parser_version": record.parser_version,
+                            "parsefabric_source_id": context.source_id if context else None,
+                            "parsefabric_correlation_id": (
+                                context.correlation_id if context else None
+                            ),
+                        }
+                    )
+                }
+            )
         )
+        operation_error: BaseException | None = None
         try:
+            if start_cancelled is not None:
+                raise start_cancelled
             await self._record_into(run, record)
-        finally:
-            await self._runtime.finish_run(run, error=record.error)
+        except BaseException as error:
+            operation_error = error
+
+        outcome_error: BaseException | None = record.error
+        combined_error: BaseExceptionGroup | None = None
+        if operation_error is not None:
+            if outcome_error is None:
+                outcome_error = operation_error
+            elif outcome_error is not operation_error:
+                combined_error = BaseExceptionGroup(
+                    "Parse and provenance recording failed", [outcome_error, operation_error]
+                )
+                outcome_error = combined_error
+        try:
+            _, finish_cancelled = await _wait_until_done(
+                lambda: self._runtime.finish_run(
+                    run,
+                    error=outcome_error,
+                    cancelled=operation_error is not None and _cancelled(operation_error),
+                )
+            )
+        except BaseException as finish_error:
+            if operation_error is not None and not isinstance(operation_error, Exception):
+                others: list[BaseException] = []
+                if record.error is not None and record.error is not operation_error:
+                    others.append(record.error)
+                _raise_primary(operation_error, finish_error, *others)
+            if not isinstance(finish_error, Exception):
+                if outcome_error is not None:
+                    _raise_primary(finish_error, outcome_error)
+                raise
+            if outcome_error is not None:
+                raise BaseExceptionGroup(
+                    "Provenance recording and finalization failed", [outcome_error, finish_error]
+                ) from None
+            raise
+
+        if finish_cancelled is not None:
+            if operation_error is not None and not isinstance(operation_error, Exception):
+                others = []
+                if record.error is not None and record.error is not operation_error:
+                    others.append(record.error)
+                _raise_primary(operation_error, finish_cancelled, *others)
+            if outcome_error is not None:
+                _raise_primary(finish_cancelled, outcome_error)
+            raise finish_cancelled
+        if operation_error is not None:
+            if record.error is not None and not isinstance(operation_error, Exception):
+                _raise_primary(operation_error, record.error)
+            if combined_error is not None:
+                raise combined_error
+            raise operation_error
 
     @override
     async def flush(self) -> None:

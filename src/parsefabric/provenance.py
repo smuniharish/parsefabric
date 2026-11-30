@@ -1,7 +1,7 @@
 """Provenance: a durable record of which parser produced which events from which source.
 
-The engine builds one `ProvenanceRecord` per parse and hands it to the
-`ProvenanceRecorder` configured on `ParseEngine`. Recording is disabled
+The engine builds one `ProvenanceRecord` per completed or failed parse and
+hands it to the `ProvenanceRecorder` configured on `ParseEngine`. Recording is disabled
 unless a recorder is configured. The core defines only this boundary;
 adapters such as `parsefabric.integrations.agxai` translate records into a
 provenance system and own every choice of storage, export and transport.
@@ -76,7 +76,8 @@ class ProvenanceRecorder(ABC):
     Subclass it to write lineage anywhere: a provenance store, an audit log,
     a test recorder. Only `record` is required; override `flush` and `close`
     when the destination buffers records or holds connections. The engine
-    awaits `record` after every parse, so buffer or batch slow destinations.
+    awaits `record` after each completed or failed parse, so buffer or batch
+    slow destinations. A cancelled parse produces no record.
 
     By default a failing recorder is logged on the ``parsefabric.provenance``
     logger and never changes the parse result; ``ParseEngine(...,
