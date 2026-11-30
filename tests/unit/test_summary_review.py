@@ -35,6 +35,7 @@ async def test_partial_reviews_share_whole_source_severity_inventory() -> None:
     )
     assert result.batches == 2
     assert result.calls == 4
+    sections_without_errors = 0
     for system, human in capture.messages:
         document = json.loads(str(human.content).split("<evidence>\n")[1].split("\n</evidence>")[0])
         assert document["source_scope"] == {
@@ -43,6 +44,17 @@ async def test_partial_reviews_share_whole_source_severity_inventory() -> None:
         }
         assert len(document["facts"]) <= 2
         assert "subset" in str(system.content)
+        section_counts = document["section_scope"]["severity_occurrences"]
+        if not any(fact["severity"] == "ERROR" for fact in document["facts"]):
+            sections_without_errors += 1
+            assert "ERROR" not in section_counts
+        else:
+            assert section_counts["ERROR"] == 3
+        if "rendered_candidate" in document:
+            assert "Recorded severity inventory" not in document["rendered_candidate"]
+            assert human.content.startswith("Task: Review this report section")
+            assert "The complete report's task is: Summarize what happened" in human.content
+    assert sections_without_errors
     assert '"ERROR": 3' in result.text.splitlines()[0]
     assert result.text.count("Recorded severity inventory") == 1
 
@@ -116,18 +128,29 @@ async def test_interleaved_findings_render_occurrence_order_before_critique() ->
             (24, "database timeout", "ERROR", "2026-10-01T08:00:05+00:00"),
         )
     ]
+    events.insert(
+        2,
+        ParsedEvent(
+            "other",
+            {"message": "operator note"},
+            evidence=Evidence(source_id="s", parser_name="p", line_number=18),
+        ),
+    )
     aggregates = await EvidenceAggregator(reproducible=False).aggregate(events)
+    facts = facts_for(aggregates)
+    timeout_id = next(fact.id for fact in facts if fact.message == "database timeout")
+    restoration_id = next(fact.id for fact in facts if fact.message == "connection restored")
     draft = json.dumps(
         {
             "claims": [
                 {
                     "text": "Database timeout recorded.",
-                    "evidence_ids": ["e0"],
+                    "evidence_ids": [timeout_id],
                     "occurrences": 3,
                 },
                 {
                     "text": "Connection restoration reported.",
-                    "evidence_ids": ["e1"],
+                    "evidence_ids": [restoration_id],
                     "occurrences": 1,
                 },
             ]
@@ -136,14 +159,17 @@ async def test_interleaved_findings_render_occurrence_order_before_critique() ->
     summary = await EvidenceSummarizer(
         ScriptedModel(responses=[draft, '{"issues": []}'], log=capture)
     ).summarize(aggregates)
-    candidate = json.loads(
+    review = json.loads(
         str(capture.messages[1][1].content).split("<evidence>\n")[1].split("\n</evidence>")[0]
-    )["rendered_candidate"]
+    )
+    candidate = review["rendered_candidate"]
     assert candidate == summary.text
+    assert "Source-order occurrence timeline" not in review["rendered_claims"]
     timeline = candidate.split("### Source-order occurrence timeline\n", 1)[1]
     assert [int(row.split("line ")[1].split("]")[0]) for row in timeline.splitlines()] == [
         15,
         16,
+        18,
         20,
         24,
     ]
@@ -194,6 +220,20 @@ async def test_invalid_claims_are_revised_before_critique(bad: str) -> None:
     assert "3 occurrences total" in result.text
     assert "lines 15, 16, 24" in result.text
     assert "15\N{EN DASH}24" not in result.text
+
+
+async def test_duplicate_evidence_feedback_identifies_the_repeated_fact() -> None:
+    capture = PromptLog()
+    claim = {"text": "Timeout recorded.", "evidence_ids": ["e0"], "occurrences": 3}
+    model = ScriptedModel(
+        responses=[json.dumps({"claims": [claim, claim]}), _claims(), '{"issues": []}'],
+        log=capture,
+    )
+    await EvidenceSummarizer(model).summarize(await _timeouts())
+    repair = json.loads(
+        capture.messages[1][1].content.split("<evidence>\n")[1].split("\n</evidence>")[0]
+    )
+    assert any("Claim 2" in issue and "e0" in issue for issue in repair["issues"])
 
 
 async def test_critic_rejection_requires_revised_claims_and_another_review() -> None:
@@ -271,6 +311,14 @@ async def test_unselected_metrics_remain_visible_to_critic_and_reader() -> None:
     assert summary.text in str(capture.messages[1][1].content).replace('\\"', '"').replace(
         "\\n", "\n"
     )
+    document = json.loads(
+        capture.messages[1][1].content.split("<evidence>\n")[1].split("\n</evidence>")[0]
+    )
+    assert "Failure recorded." in document["rendered_claims"]
+    assert '"value": 24' not in document["rendered_claims"]
+    assert '"value": 2' not in document["rendered_claims"]
+    assert '"value": 24' in document["rendered_candidate"]
+    assert '"value": 2' in document["rendered_candidate"]
 
 
 async def test_source_record_layout_is_owned_by_renderer_not_prose_repairs() -> None:
@@ -433,6 +481,36 @@ async def test_fence_marker_is_not_accepted_as_statement_evidence() -> None:
     assert "lines 13" in result.text
     assert "12" not in result.text
     assert "14" not in result.text
+
+
+async def test_critic_only_receives_citable_facts() -> None:
+    capture = PromptLog()
+    aggregate = await EvidenceAggregator(reproducible=True).aggregate(
+        [
+            ParsedEvent("fence", {"text": "```sql"}, evidence=Evidence(line_number=12)),
+            ParsedEvent("sql_statement", {"message": "select"}, evidence=Evidence(line_number=13)),
+            ParsedEvent("fence", {"text": "```"}, evidence=Evidence(line_number=14)),
+            ParsedEvent("metric", {"value": 1}, evidence=Evidence(line_number=15)),
+        ]
+    )
+    await EvidenceSummarizer(
+        SummaryModel(log=capture), max_aggregates=2, max_concurrency=1
+    ).summarize(aggregate)
+    pairs = zip(capture.messages[::2], capture.messages[1::2], strict=True)
+    reviewed_fences = False
+    for draft_messages, critic_messages in pairs:
+        draft, critic = (
+            json.loads(messages[1].content.split("<evidence>\n")[1].split("\n</evidence>")[0])
+            for messages in (draft_messages, critic_messages)
+        )
+        if not any(fact["event_type"] == "fence" for fact in draft["facts"]):
+            continue
+        reviewed_fences = True
+        assert critic["facts"] == [fact for fact in draft["facts"] if fact["event_type"] != "fence"]
+        assert draft["section_scope"]["severity_occurrences"]["UNSPECIFIED"] > sum(
+            critic["section_scope"]["severity_occurrences"].values()
+        )
+    assert reviewed_fences
 
 
 async def test_timestamp_metadata_is_rendered_only_from_retained_records() -> None:

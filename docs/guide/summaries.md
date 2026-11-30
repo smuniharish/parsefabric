@@ -1,10 +1,9 @@
 # Evidence summaries
 
-`EvidenceSummarizer` turns evidence aggregates into a short natural-language
-report with a language model, and checks every claim the model makes against
-the evidence before it reaches you. The model never sees the raw input: it
-reads facts derived from the aggregates, each with an identifier, counts and
-line positions.
+`EvidenceSummarizer` turns evidence aggregates into a natural-language report.
+It checks evidence references and structured occurrence counts, and the model
+reviews claim wording. The model never sees the raw input: it reads facts
+derived from the aggregates, each with an identifier, counts and line positions.
 
 <figure class="diagram" markdown="span">
   ![Evidence aggregates and an application-configured language model feed the summarizer, which returns an evidence-checked report or a validation error.](../assets/diagrams/summarization.png){ width="506" }
@@ -19,6 +18,10 @@ also critiques the report. If review cannot produce a checked report within
 the configured limits, `SummaryValidationError` is raised instead of
 returning unchecked text. Counts and line positions in the report come from
 the evidence, and the report starts with an inventory of recorded severities.
+For batched reports, each review distinguishes the current section's severity
+counts from the whole-input inventory; other sections' findings are not
+required in the current section. The critic sees citable records, not
+formatting-only fence delimiters.
 
 ## Connect a model
 
@@ -136,16 +139,22 @@ The runnable examples read their configuration from environment variables:
 | [`llm_summary.py`](https://github.com/smuniharish/parsefabric/blob/main/examples/llm_summary.py) | `PARSEFABRIC_LLM_MODEL`, a LangChain `init_chat_model` identifier, plus the provider's API key variable |
 | [`semantic_llm.py`](https://github.com/smuniharish/parsefabric/blob/main/examples/semantic_llm.py) | The same as the OpenAI-compatible example; a `SemanticParser` asks the model to interpret text, then the result is summarized |
 
+The semantic example allows four repair rounds for its multi-record
+interpretation; it still fails explicitly if review cannot approve the result.
+
 ## What the checks guarantee
 
 - Every claim in the report cites facts that exist in the supplied evidence.
-- Every count, total and number in a claim is supported by the cited facts,
-  and the rendered counts and line positions are exact.
+- Each claim's structured occurrence count matches its primary evidence.
+  Numeric values written as digits in claim text must appear in its primary
+  or context evidence.
+- Rendered counts and line positions come from the supplied facts.
 - A batch that cannot be repaired within `max_revisions` raises
   `SummaryValidationError` instead of returning unchecked text.
 
 The model's critique judges whether claims faithfully describe the facts,
-but it is a model judgment, not independent verification. The report covers
+but it is a model judgment, not independent verification; it can miss
+unsupported interpretations or reject a valid draft. The report covers
 only the evidence you supply: a statement that no errors were recorded refers
 to severity-labeled errors and warnings in those aggregates, not to every
 possible problem. Review reports before acting on them in high-stakes

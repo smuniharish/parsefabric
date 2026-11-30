@@ -434,6 +434,18 @@ async def test_sequential_stream_yields_results_in_input_order() -> None:
     assert parser.peak == 1
 
 
+async def test_batch_accepts_an_async_iterable_that_is_not_a_generator() -> None:
+    class Inputs:
+        async def __aiter__(self) -> AsyncIterator[ParseInput]:
+            yield ParseInput("first")
+            yield ParseInput("second")
+
+    results = await ParseEngine().parse_batch(
+        BatchParseRequest(parser=WhereParser(), inputs=Inputs())
+    )
+    assert [result.events[0].attributes["source"] for result in results] == ["first", "second"]
+
+
 async def test_concurrent_stream_yields_completion_order_and_batch_input_order() -> None:
     def request() -> BatchParseRequest:
         return BatchParseRequest(

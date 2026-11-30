@@ -18,7 +18,14 @@ from typing import TYPE_CHECKING, override
 from parsefabric.provenance import ProvenanceRecord, ProvenanceRecorder
 
 try:
-    from agxai import Evidence, Run, SourceReference, XAIRuntime
+    from agxai import (
+        Evidence,
+        EvidenceInput,
+        ProvenanceInput,
+        Run,
+        SourceReferenceInput,
+        XAIRuntime,
+    )
 except ImportError as error:  # pragma: no cover - requires an environment without the extra
     raise ImportError(
         'parsefabric.integrations.agxai requires: pip install "parsefabric[agxai]"'
@@ -138,7 +145,7 @@ class AgxaiProvenanceRecorder(ProvenanceRecorder):
         runtime = self._runtime
         context = record.context
         source = (
-            SourceReference(source_id=context.source_id, source_type=SOURCE_TYPE)
+            SourceReferenceInput(source_id=context.source_id, source_type=SOURCE_TYPE)
             if context is not None and context.source_id is not None
             else None
         )
@@ -158,38 +165,50 @@ class AgxaiProvenanceRecorder(ProvenanceRecorder):
             summary = f"{record.parser_name} {record.parser_version} failed: {error_type}"
             outcome = {"error_type": error_type}
         parse_evidence = await runtime.record_evidence(
-            PARSE_EVIDENCE_TYPE,
-            summary=summary,
-            source=source,
-            metadata=_without_none(
-                {
-                    "parser_name": record.parser_name,
-                    "parser_version": record.parser_version,
-                    "succeeded": record.succeeded,
-                    "partition_id": context.partition_id if context else None,
-                    "correlation_id": context.correlation_id if context else None,
-                    "source_offset": context.source_offset if context else None,
-                    "started_at": record.started_at.isoformat(),
-                    "duration_ms": round(duration, 3),
-                    **outcome,
-                }
+            EvidenceInput(
+                evidence_type=PARSE_EVIDENCE_TYPE,
+                summary=summary,
+                source=source,
+                metadata=_without_none(
+                    {
+                        "parser_name": record.parser_name,
+                        "parser_version": record.parser_version,
+                        "succeeded": record.succeeded,
+                        "partition_id": context.partition_id if context else None,
+                        "correlation_id": context.correlation_id if context else None,
+                        "source_offset": context.source_offset if context else None,
+                        "started_at": record.started_at.isoformat(),
+                        "duration_ms": round(duration, 3),
+                        **outcome,
+                    }
+                ),
             ),
             run=run,
         )
         if source is not None:
             await runtime.record_provenance(
-                source.source_id, parse_evidence.id, DERIVED_FROM, run=run
+                ProvenanceInput(
+                    source_id=source.source_id,
+                    target_id=parse_evidence.id,
+                    relation=DERIVED_FROM,
+                ),
+                run=run,
             )
         if result is None or not self._record_events:
             return
         for event in result.events:
             event_evidence = await self._record_event(run, event, source)
             await runtime.record_provenance(
-                parse_evidence.id, event_evidence.id, DERIVED_FROM, run=run
+                ProvenanceInput(
+                    source_id=parse_evidence.id,
+                    target_id=event_evidence.id,
+                    relation=DERIVED_FROM,
+                ),
+                run=run,
             )
 
     async def _record_event(
-        self, run: Run, event: ParsedEvent, source: SourceReference | None
+        self, run: Run, event: ParsedEvent, source: SourceReferenceInput | None
     ) -> Evidence:
         evidence = event.evidence
         metadata: dict[str, JSONValue] = _without_none(
@@ -210,10 +229,12 @@ class AgxaiProvenanceRecorder(ProvenanceRecorder):
         if self._include_attributes:
             metadata["attributes"] = dict(event.attributes)
         return await self._runtime.record_evidence(
-            EVENT_EVIDENCE_TYPE,
-            summary=event.event_type,
-            source=source,
-            confidence=event.confidence,
-            metadata=metadata,
+            EvidenceInput(
+                evidence_type=EVENT_EVIDENCE_TYPE,
+                summary=event.event_type,
+                source=source,
+                confidence=event.confidence,
+                metadata=metadata,
+            ),
             run=run,
         )
