@@ -2,23 +2,24 @@
 name: parsefabric-extend
 description: >-
   Use this skill when extending ParseFabric (the parsefabric package) by
-  subclassing one of its abstract base classes: a custom Parser, AsyncParser
-  or SemanticParser for a new input format, a Pattern, an Aggregator, an
+  subclassing one of its abstract base classes: a custom Parser,
+  DeterministicParser or SemanticParser for a new input format, a Pattern, an Aggregator, an
   AggregateCodec or JSONCodec for another storage format, a Partitioner, an
   ExecutionBackend for Ray, Dask or another cluster, an ObservabilitySink for
-  metrics or a message queue, a LanguageModel for a provider without LangChain,
+  metrics or a message queue, a ProvenanceRecorder that writes lineage to a
+  database or audit log, a LanguageModel for a provider without LangChain,
   a ParserRegistry backed by a database, a Tokenizer, a CodeDetector or a
   CommandOutputBackend. Also use it to test such an extension with the
   parsefabric.testing contract checks or to debug one that fails them. Do not
   use it to parse, store, stream or summarize text with the built-in
-  components, or to configure OpenTelemetry or LangChain; the parsefabric
-  skill covers those.
+  components, or to configure OpenTelemetry, LangChain or the built-in agxai
+  provenance adapter; the parsefabric skill covers those.
 license: Apache-2.0
 compatibility: >-
-  Python 3.12 or newer with parsefabric 1.x installed (pip install
+  Python 3.12 or newer with parsefabric 2.x installed (pip install
   parsefabric). The templates and scripts run offline.
 metadata:
-  version: "1.0.1"
+  version: "2.0.0"
   documentation: "https://parsefabric.readthedocs.io/en/latest/extending/"
 ---
 
@@ -46,8 +47,9 @@ and no monkey-patching: what runs is what the application constructs.
 5. Run `python scripts/check_extension.py MODULE:FACTORY` from the project
    root, with the inputs the script asks for. Fix the first broken promise,
    then rerun until it passes.
-6. Pass the extension in through its constructor parameter and run one real
-   parse.
+6. Pass the extension in through its constructor parameter, for example
+   `ParseEngine(backend=..., sink=..., provenance=..., codec=...)`, and run
+   one real parse with `await engine.parse(ParseRequest(parser=..., source=...))`.
 
 ## Rules
 
@@ -63,6 +65,13 @@ and no monkey-patching: what runs is what the application constructs.
 - Report expected input problems as `ParseIssue`s in `ParseResult.errors`;
   raise `ParseError` only when nothing can be parsed. Never drop input
   silently.
+- Declare `parse(self, source, *, context=None)` with `context`
+  keyword-only, and call parsers as `parser.parse(text, context=ctx)`.
+- An execution backend only decides where `run_request(request)` runs; the
+  engine owns timeouts, events, concurrency and provenance. Never emit
+  lifecycle events from a backend.
+- A provenance recorder receives one `ProvenanceRecord` per parse and must
+  never store the raw source unless the application asks for it.
 - Sinks must not raise and must keep `emit` fast. Language models, clients
   and connections are created and closed by the application.
 - Never weaken a contract check, catch `AssertionError` or skip a check to
@@ -78,9 +87,15 @@ and no monkey-patching: what runs is what the application constructs.
   repeatable, declare `deterministic=False`.
 - Override `build_aggregator`, not `aggregator`: the property caches one
   instance per parser.
-- `ProcessExecutionBackend` and cluster backends need module-level,
-  picklable callables. `check_execution_backend` sends functions from
-  `parsefabric.testing`, so workers must be able to import ParseFabric.
+- Process and cluster backends send whole `ParseRequest`s, so parsers must
+  be module-level, picklable classes. `check_execution_backend` sends a
+  parser from `parsefabric.testing`, so workers must be able to import
+  ParseFabric. Raise `ExecutionError` for a request the backend cannot send.
+- Cancelling `execute` must cancel queued work; work already running in a
+  thread or process may run to completion.
+- The engine never calls a recorder's `flush` or `close`; the application
+  does. Recorder failures are logged unless the engine uses
+  `strict_provenance=True`.
 - `check_language_model` calls the model once: a live model needs its
   credentials, and a test should use a fake model.
 - `Pattern.match` stays synchronous: it runs once per line on the hot path.
@@ -108,5 +123,6 @@ and no monkey-patching: what runs is what the application constructs.
 - [references/parsers-and-aggregators.md](references/parsers-and-aggregators.md):
   capabilities, evidence, versions, aggregators and codecs.
 - [references/runtime-components.md](references/runtime-components.md):
-  execution backends, partitioners, sinks, language models, registries,
-  tokenizers, code detectors and command output backends.
+  execution backends, provenance recorders, partitioners, sinks, language
+  models, registries, tokenizers, code detectors and command output
+  backends.

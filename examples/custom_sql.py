@@ -23,6 +23,7 @@ from parsefabric.engine import ParseEngine
 from parsefabric.errors import ParseError
 from parsefabric.models import JSONValue, ParseContext, ParsedEvent, ParseResult
 from parsefabric.parser import Parser
+from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
 
 DATA = Path(__file__).resolve().parent / "data"
 _DIALECT = "postgres"
@@ -85,7 +86,7 @@ class SQLStatementParser(Parser):
     def capabilities(self) -> ParserCapabilities:
         return ParserCapabilities(deterministic=True, parallel_safe=True, aggregatable=True)
 
-    async def parse(self, source: object, context: ParseContext | None = None) -> ParseResult:
+    async def parse(self, source: object, *, context: ParseContext | None = None) -> ParseResult:
         if isinstance(source, bytes):
             text = source.decode("utf-8", errors="strict")
         elif isinstance(source, str):
@@ -157,14 +158,14 @@ async def main() -> None:
     engine = ParseEngine()
     context = ParseContext(source_id="shop-operations.sql")
     parser = SQLStatementParser()
-    result = await engine.parse(parser, source, context)
-    (document,) = await engine.aggregate(parser, result.events)
+    result = await engine.parse(ParseRequest(parser=parser, source=source, context=context))
+    (document,) = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     print("input lines:", len(source.splitlines()), "statements:", len(result.events))
     print("aggregate:", document.event_type, "count:", document.count)
     for group in document.groups:
         for entry in group.evidence:
             print(" ", entry.occurrences, "x", list(entry.positions), entry.message)
-    metrics = await measure_compression(source, await engine.serialize((document,)))
+    metrics = await measure_compression(source, output=await engine.serialize((document,)))
     print(
         "bytes:",
         metrics.input_bytes,
@@ -172,7 +173,9 @@ async def main() -> None:
         metrics.output_bytes,
         f"({metrics.reduction_percent:.1f}% smaller)",
     )
-    restored = await engine.materialize(parser, source, (document,))
+    restored = await engine.materialize(
+        MaterializeRequest(parser=parser, source=source, aggregates=(document,))
+    )
     print("materialized:", len(restored), "lossless:", restored == result.events)
     for index, event in enumerate(restored, start=1):
         print(

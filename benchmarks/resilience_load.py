@@ -18,11 +18,13 @@ from parsefabric.aggregation.evidence import canonical_event
 from parsefabric.engine import ParseEngine
 from parsefabric.execution import (
     AsyncExecutionBackend,
+    ExecutionBackend,
     ProcessExecutionBackend,
     ThreadExecutionBackend,
 )
 from parsefabric.parser import DeterministicParser
 from parsefabric.patterns import RegexPattern
+from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -53,7 +55,12 @@ class Sample(TypedDict):
     digest: str
 
 
-async def parse_and_verify(job: Job) -> JobResult:
+def load_parser() -> DeterministicParser:
+    return DeterministicParser([RegexPattern("record", r"^(?P<message>.*)$")], name="load-records")
+
+
+async def parse_and_verify(job: Job, engine: ParseEngine) -> JobResult:
+    """Parse one document on the engine's backend, then verify it in the caller."""
     started = time.perf_counter()
     records = [
         f"request {index} timeout \u00e9\u65e5\u672c" if index % 3 else ""
@@ -61,12 +68,9 @@ async def parse_and_verify(job: Job) -> JobResult:
     ]
     # The terminal LF ensures even a final blank record belongs to the input.
     source = "\r\n".join(records) + "\r\n"
-    parser = DeterministicParser(
-        [RegexPattern("record", r"^(?P<message>.*)$")], name="load-records"
-    )
-    engine = ParseEngine()
+    parser = load_parser()
     context = ParseContext(source_id=f"document-{job['index']}")
-    result = await engine.parse(parser, source, context)
+    result = await engine.parse(ParseRequest(parser=parser, source=source, context=context))
     if len(result.events) != job["records"] or result.errors:
         raise AssertionError("load parse count or error contract failed")
     offset = 0
@@ -78,9 +82,11 @@ async def parse_and_verify(job: Job) -> JobResult:
         offset += len(raw.encode("utf-8"))
         if event.evidence.end_offset != offset:
             raise AssertionError("load byte span does not match the input")
-    aggregates = await engine.aggregate(parser, result.events)
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     decoded = await engine.deserialize(await engine.serialize(aggregates))
-    restored = await engine.materialize(parser, source, decoded, context)
+    restored = await engine.materialize(
+        MaterializeRequest(parser=parser, source=source, aggregates=decoded, context=context)
+    )
     before = "\n".join(canonical_event(event) for event in result.events)
     after = "\n".join(canonical_event(event) for event in restored)
     if before != after:
@@ -95,6 +101,29 @@ async def parse_and_verify(job: Job) -> JobResult:
 def _jobs(documents: int, records: int) -> Iterator[Job]:
     for index in range(documents):
         yield Job(index=index, records=records)
+
+
+def make_backend(backend_name: BackendName, workers: int) -> ExecutionBackend:
+    if backend_name == "async":
+        return AsyncExecutionBackend()
+    if backend_name == "thread":
+        return ThreadExecutionBackend(max_workers=workers)
+    return ProcessExecutionBackend(max_workers=workers)
+
+
+async def run_jobs(engine: ParseEngine, jobs: Iterator[Job], *, workers: int) -> list[JobResult]:
+    """Run every job with at most ``workers`` documents in flight."""
+    slots = asyncio.Semaphore(workers)
+    results: list[JobResult] = []
+
+    async def one(job: Job) -> None:
+        async with slots:
+            results.append(await parse_and_verify(job, engine))
+
+    async with asyncio.TaskGroup() as group:
+        for job in jobs:
+            group.create_task(one(job))
+    return results
 
 
 def _percentile(values: list[float], percentile: float) -> float:
@@ -112,30 +141,12 @@ async def measure(
     records: int,
     workers: int,
 ) -> Sample:
-    backend = (
-        AsyncExecutionBackend()
-        if backend_name == "async"
-        else (
-            ThreadExecutionBackend(max_workers=workers)
-            if backend_name == "thread"
-            else ProcessExecutionBackend(max_workers=workers)
-        )
-    )
-    results: list[JobResult] = []
     tracemalloc.start()
     started = time.perf_counter()
     try:
-        async with backend:
-            results.extend(
-                [
-                    result
-                    async for result in backend.map(
-                        parse_and_verify,
-                        _jobs(documents, records),
-                        max_in_flight=workers,
-                    )
-                ]
-            )
+        async with make_backend(backend_name, workers) as backend:
+            engine = ParseEngine(backend=backend)
+            results = await run_jobs(engine, _jobs(documents, records), workers=workers)
         elapsed = time.perf_counter() - started
         _, peak = tracemalloc.get_traced_memory()
     finally:
@@ -209,8 +220,8 @@ async def run(
             "cross-backend rates are not directly comparable"
         ),
         "latency_scope": (
-            "per-document worker parsing, aggregation, codec and materialization; "
-            "excludes queue delay"
+            "per-document backend parsing plus caller-side aggregation, codec and "
+            "verified materialization; excludes queue delay"
         ),
         "measurements": measurements,
     }

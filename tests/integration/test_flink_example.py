@@ -35,7 +35,7 @@ async def test_worker_round_trip_preserves_exact_result_and_evidence() -> None:
     payloads = encode_jobs([record, ("quiet", ParseContext())])
     decoded = [json.loads(parse_record(payload)) for payload in payloads]
     assert [row["index"] for row in decoded] == [0, 1]
-    expected = await ApplicationLogParser().parse(*record)
+    expected = await ApplicationLogParser().parse(record[0], context=record[1])
     assert json.loads(decoded[0]["result"]) == json.loads(dumps_result(expected))
     assert json.loads(decoded[1]["result"])["events"] == []
     evidence = json.loads(decoded[0]["result"])["events"][0]["evidence"]
@@ -51,7 +51,7 @@ async def test_mixed_worker_round_trip_preserves_all_results_and_provenance() ->
     assert all(json.loads(job)["parser_name"] == "mixed-content" for job in payloads)
     decoded = [json.loads(parse_record(job)) for job in payloads]
     assert [row["index"] for row in decoded] == list(range(4))
-    expected = [await mixed_parser().parse(*record) for record in records]
+    expected = [await mixed_parser().parse(record[0], context=record[1]) for record in records]
     assert [json.loads(row["result"]) for row in decoded] == [
         json.loads(dumps_result(result)) for result in expected
     ]
@@ -146,8 +146,8 @@ async def test_reader_orders_parts_and_rejects_duplicates(
     monkeypatch.setattr(Path, "open", lambda self, mode: io.BytesIO(blobs[self]))
     actual = read_results(Path("output"), 2)
     assert actual == [
-        await ApplicationLogParser().parse(*_record()),
-        await ApplicationLogParser().parse("quiet", ParseContext()),
+        await ApplicationLogParser().parse(_record()[0], context=_record()[1]),
+        await ApplicationLogParser().parse("quiet", context=ParseContext()),
     ]
     blobs[part_b] = blobs[part_a]
     with pytest.raises(ValueError, match="duplicate"):
@@ -192,13 +192,13 @@ async def test_verification_fails_on_wrong_count_or_evidence(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     records = flink_job.representative_records(2)
-    expected = [await mixed_parser().parse(*record) for record in records]
+    expected = [await mixed_parser().parse(record[0], context=record[1]) for record in records]
     monkeypatch.setattr(flink_job, "read_results", lambda path, count: expected[:1])
     with pytest.raises(AssertionError, match="returned 1 records; expected 2"):
         flink_job.verify_results(Path("output"), records)
 
     wrong_context = ParseContext(source_id="wrong.log")
-    wrong = await mixed_parser().parse(records[0][0], wrong_context)
+    wrong = await mixed_parser().parse(records[0][0], context=wrong_context)
     monkeypatch.setattr(flink_job, "read_results", lambda path, count: [wrong, expected[1]])
     with pytest.raises(AssertionError, match="result/evidence differs"):
         flink_job.verify_results(Path("output"), records)
@@ -223,7 +223,7 @@ async def test_verifier_rejects_accidental_output_reuse_acceptance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     records = flink_job.representative_records(1)
-    expected = [await mixed_parser().parse(*record) for record in records]
+    expected = [await mixed_parser().parse(record[0], context=record[1]) for record in records]
     monkeypatch.setattr(flink_job, "read_results", lambda path, count: expected)
     monkeypatch.setattr(flink_job, "run_bounded_job", lambda *args, **kwargs: None)
     with pytest.raises(AssertionError, match="existing finalized output"):

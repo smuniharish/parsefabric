@@ -20,6 +20,7 @@ from parsefabric.engine import ParseEngine
 from parsefabric.errors import ConfigurationError, ParseError
 from parsefabric.models import ParseContext, ParseResult
 from parsefabric.patterns import RegexPattern
+from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
 from parsefabric.summarization import EvidenceSummarizer
 
 if TYPE_CHECKING:
@@ -136,7 +137,11 @@ async def run_parse(
         summarizer = EvidenceSummarizer(model, max_aggregates=options.max_aggregates)
     parser = build_parser(options)
     engine = ParseEngine()
-    result = await engine.parse(parser, source, ParseContext(source_id=options.source_id))
+    result = await engine.parse(
+        ParseRequest(
+            parser=parser, source=source, context=ParseContext(source_id=options.source_id)
+        )
+    )
     warnings = list(result.warnings)
     if not result.events:
         warnings.append("The selected parser found no matching events.")
@@ -153,10 +158,10 @@ async def run_parse(
                 f"using the mixed fallback. Selected format: {options.log_format}."
             )
     result = replace(result, warnings=tuple(warnings))
-    aggregates = await engine.aggregate(parser, result.events)
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     if summarizer is not None:
         try:
-            result = await summarizer.summarize_result(result, aggregates)
+            result = await summarizer.summarize_result(result, aggregates=aggregates)
         except Exception as error:
             raise ParseError(f"LLM summarization failed: {error}") from error
     return result, aggregates
@@ -168,6 +173,11 @@ async def verify_lossless(
     """Rebuild every event from the aggregates and return how many were verified."""
     parser = build_parser(options)
     events = await ParseEngine().materialize(
-        parser, source, aggregates, ParseContext(source_id=options.source_id)
+        MaterializeRequest(
+            parser=parser,
+            source=source,
+            aggregates=aggregates,
+            context=ParseContext(source_id=options.source_id),
+        )
     )
     return len(events)

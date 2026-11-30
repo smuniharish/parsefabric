@@ -48,7 +48,7 @@ async def test_summary_of_a_real_incident_matches_its_recorded_evidence(
 
     parser = make_parser(timestamped=True)
     source = SOURCE.read_text(encoding="utf-8")
-    result = await parser.parse(source, ParseContext(source_id=SOURCE.name))
+    result = await parser.parse(source, context=ParseContext(source_id=SOURCE.name))
     aggregates = await parser.aggregate(result.events)
     summarizer = EvidenceSummarizer(model, max_aggregates=4, max_concurrency=2)
     try:
@@ -58,7 +58,7 @@ async def test_summary_of_a_real_incident_matches_its_recorded_evidence(
     assert summary.batches == -(-summary.aggregates // 4)
     assert summary.calls >= 2 * summary.batches
     assert recorded_contract_discrepancies(summary.text, facts_for(aggregates)) == []
-    annotated = await summarizer.summarize_result(result, aggregates)
+    annotated = await summarizer.summarize_result(result, aggregates=aggregates)
     assert annotated.events == result.events
     assert annotated.llm_result
 

@@ -127,12 +127,12 @@ class _Operation:
 OPERATIONS = st.recursive(
     st.builds(
         _Operation,
-        st.sampled_from(["parse", "execution", "aggregation", "materialize"]),
+        st.sampled_from(["parse", "aggregation", "materialize"]),
         st.booleans(),
     ),
     lambda children: st.builds(
         _Operation,
-        st.sampled_from(["parse", "execution", "aggregation", "materialize"]),
+        st.sampled_from(["parse", "aggregation", "materialize"]),
         st.booleans(),
         st.lists(children, max_size=3),
     ),
@@ -140,7 +140,6 @@ OPERATIONS = st.recursive(
 )
 _EVENTS = {
     "parse": ("ParserSelected", "ParseCompleted", "ParseFailed"),
-    "execution": ("ExecutionSubmitted", "ExecutionCompleted", "ExecutionFailed"),
     "aggregation": ("AggregationStarted", "AggregationCompleted", "AggregationFailed"),
     "materialize": ("MaterializeStarted", "MaterializeCompleted", "MaterializeFailed"),
 }
@@ -195,7 +194,7 @@ def test_spans_open_and_close_in_matching_nested_pairs(
 @given(st.text(UNICODE, max_size=200) | st.binary(max_size=200))
 def test_compression_metrics_are_consistent(source: str | bytes) -> None:
     output = source[: len(source) // 2]
-    metrics = asyncio.run(measure_compression(source, output))
+    metrics = asyncio.run(measure_compression(source, output=output))
     size = len(source if isinstance(source, bytes) else source.encode("utf-8"))
     assert metrics.input_bytes == size
     assert metrics.bytes_saved == metrics.input_bytes - metrics.output_bytes

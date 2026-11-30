@@ -220,7 +220,7 @@ class LinePartitioner(Partitioner):
         if type(self._sink) is not NullObservabilitySink:
             await publish(
                 self._sink,
-                LifecycleEvent(
+                event=LifecycleEvent(
                     "PartitionCreated",
                     partition_id=partition.partition_id,
                     attributes={"line_count": line_count, "byte_count": byte_count},

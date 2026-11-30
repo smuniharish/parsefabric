@@ -3,27 +3,23 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING
 
 from parsefabric.execution._executor import ExecutorBackend, validated_workers
 
-if TYPE_CHECKING:
-    from parsefabric.observability import ObservabilitySink
-
 
 class ThreadExecutionBackend(ExecutorBackend):
-    """Run blocking work in an owned thread pool.
+    """Run parsers that block, such as ones calling synchronous I/O, in an owned thread pool.
 
-    Context variables of the caller are visible in the worker thread. An
-    awaitable result is run on an event loop that each worker thread creates
-    once and reuses.
-    Cancelling a call stops waiting for it but cannot interrupt a running
-    thread.
+    Each parse runs on an event loop that every worker thread creates once
+    and reuses, so the event loop of the caller is never blocked. Context
+    variables of the caller are visible in the worker thread. Parsers that
+    hold the GIL for CPU-bound work gain no parallelism here; use
+    `ProcessExecutionBackend`. Cancelling or timing out a parse stops
+    waiting for it but cannot interrupt a running thread.
 
     Args:
         max_workers: Number of threads; defaults to the standard library's
             choice.
-        sink: Destination for ``Execution*`` lifecycle events.
         shutdown_timeout: Seconds `shutdown` waits for running work;
             ``None`` waits until it finishes.
 
@@ -36,11 +32,9 @@ class ThreadExecutionBackend(ExecutorBackend):
         self,
         *,
         max_workers: int | None = None,
-        sink: ObservabilitySink | None = None,
         shutdown_timeout: float | None = None,
     ) -> None:
         super().__init__(
             ThreadPoolExecutor(max_workers=validated_workers(max_workers)),
-            sink,
             shutdown_timeout=shutdown_timeout,
         )

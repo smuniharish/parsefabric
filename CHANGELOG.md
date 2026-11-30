@@ -6,19 +6,83 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Preparing version 1.0.1.
+## [2.0.0]
+
+ParseFabric 2.0 gives every engine operation one request object, runs every
+parse through an execution backend, and adds an optional provenance boundary
+with an agxai adapter. See [Upgrading to 2.0](https://parsefabric.readthedocs.io/en/latest/upgrading/)
+for an old-to-new mapping of every changed call.
 
 ### Added
 
+- Request objects in `parsefabric.requests`, exported from `parsefabric`:
+  `ParseRequest`, `BatchParseRequest`, `ParseInput`, `AggregateRequest`,
+  `MergeRequest` and `MaterializeRequest`. Requests are frozen and validate
+  their fields when they are created.
+- `ParseEngine.parse_stream` yields results as they finish, in input order
+  when `max_concurrency` is 1, and `ParseEngine.parse_batch` returns every
+  result in input order. Each `ParseInput` carries its own context.
+- `ParseEngine(backend=...)`: the engine hands every parse to
+  `ExecutionBackend.execute(request)`, so the same request runs on the event
+  loop, threads, processes, any `concurrent.futures.Executor` or a custom
+  cluster backend.
+- `ParseEngine(timeout=...)`: a per-parse timeout that covers time spent
+  waiting for a worker and raises `TimeoutError`, recorded as an issue with
+  `continue_on_error`.
+- `parsefabric.provenance`: `ProvenanceRecord` and the `ProvenanceRecorder`
+  base class. `ParseEngine(provenance=..., strict_provenance=...)` records
+  one record per parse, best effort by default.
+- `parsefabric.integrations.agxai` (the `agxai` extra):
+  `AgxaiProvenanceRecorder` records each parse, and optionally each event,
+  as agxai evidence with `DERIVED_FROM` lineage links, joining the current agxai
+  run when one is active. Stores, observability providers, capture
+  policies, plugins and failure modes stay configured on the application's
+  own `XAIRuntime`.
+- `ExecutionError` for requests a backend cannot run, such as unpicklable
+  requests on a process pool, and `ProvenanceError` for recorder failures
+  under strict provenance.
+- `check_provenance_recorder` in `parsefabric.testing`, and a
+  `run_request` helper in `parsefabric.execution` for custom backends.
 - Live PyPI download badges on the README and documentation home page.
 
 ### Changed
 
+- Every engine operation takes one request object:
+  `parse(ParseRequest)`, `parse_stream(BatchParseRequest)`,
+  `parse_batch(BatchParseRequest)`, `aggregate(AggregateRequest)`,
+  `merge_aggregates(MergeRequest)` and `materialize(MaterializeRequest)`.
+  `ParseEngine` arguments are keyword-only.
+- `ExecutionBackend` is now `execute(request)` and `shutdown()`. Backends no
+  longer take an observability sink; the engine's `Parse*` lifecycle events
+  cover every backend. `ThreadExecutionBackend` and
+  `ProcessExecutionBackend` take keyword-only `max_workers` and
+  `shutdown_timeout`.
+- `ProcessExecutionBackend` pickles each whole request once in the parent
+  and reuses one event loop per worker.
+- `SemanticParser` subclasses `Parser` directly.
+- `context` is keyword-only in `Parser.parse`, and secondary arguments are
+  keyword-only in `CommandOutputBackend.parse`, `Aggregator.materialize`,
+  `measure_compression`, `EvidenceSummarizer.summarize_result`, `publish`
+  and every contract check in `parsefabric.testing` after the first.
+- `check_parser` takes a `ParseRequest`, and `check_execution_backend`
+  exercises `execute` and `shutdown`.
 - Simplified public architecture diagrams and summary guidance while
   retaining integration and evidence contracts.
-- Documented independently installable upstream agent skills.
-- Updated documentation, lint and build tooling; package publishing is now a
+- Documented independently installable upstream agent skills, now covering
+  the 2.0 API and agxai provenance.
+- Updated documentation, lint and build tooling; package publishing is a
   manual maintainer-controlled process.
+
+### Removed
+
+- `AsyncParser`; subclass `Parser`, whose `parse` is already a coroutine.
+- `ParseEngine.parse_iter`, `parse_async_iter` and `parse_many`, replaced by
+  `parse_stream` and `parse_batch`.
+- `continue_on_error` on single parses; use `parse_batch` or catch the
+  exception.
+- `ExecutionBackend.run`, `ExecutionBackend.map` and `max_in_flight`, and the
+  `ExecutionSubmitted`, `ExecutionStarted`, `ExecutionCompleted`,
+  `ExecutionFailed` and `ExecutionCancelled` lifecycle events.
 
 ### Fixed
 
@@ -122,5 +186,6 @@ The first public release.
   Apache Spark and Apache Flink, and an Agent Skill for AI coding agents.
 
 [Unreleased]: https://github.com/smuniharish/parsefabric/commits/main/
+[2.0.0]: https://pypi.org/project/parsefabric/2.0.0/
 [1.0.0]: https://pypi.org/project/parsefabric/1.0.0/
 [0.1.0]: https://pypi.org/project/parsefabric/0.1.0/

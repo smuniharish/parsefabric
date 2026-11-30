@@ -8,21 +8,25 @@ import inspect
 import json
 import time
 import tracemalloc
-from typing import TYPE_CHECKING, NotRequired, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict, override
 
 from parsefabric.aggregation import EventAggregator
 from parsefabric.builtins import ApplicationLogParser
+from parsefabric.capabilities import ParserCapabilities
 from parsefabric.engine import ParseEngine
 from parsefabric.execution import (
     AsyncExecutionBackend,
+    ExecutionBackend,
     ProcessExecutionBackend,
     ThreadExecutionBackend,
 )
-from parsefabric.models import ParseContext, ParseResult
+from parsefabric.models import ParseContext, ParsedEvent, ParseResult
+from parsefabric.parser import Parser
 from parsefabric.partitioning import LinePartitioner, Partition
+from parsefabric.requests import BatchParseRequest, ParseInput, ParseRequest
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 SCALE_RECORDS = {"small": 1_000, "medium": 10_000, "large": 100_000}
 
@@ -67,21 +71,6 @@ async def measure[T](
     )
 
 
-async def parse_in_worker(text: str) -> ParseResult:
-    return await ApplicationLogParser().parse(text)
-
-
-async def parse_partition(partition: Partition) -> ParseResult:
-    return await ApplicationLogParser().parse(
-        partition.content,
-        ParseContext(
-            source_id=partition.source_id,
-            partition_id=partition.partition_id,
-            source_offset=partition.start_offset,
-        ),
-    )
-
-
 def cpu_heavy_parse(text: str) -> int:
     """Return a stable checksum after repeated pure-Python text processing."""
     checksum = 0
@@ -91,15 +80,51 @@ def cpu_heavy_parse(text: str) -> int:
     return checksum
 
 
-async def execute_backend(text: str, *, process: bool) -> ParseResult:
-    backend_type = ProcessExecutionBackend if process else ThreadExecutionBackend
-    async with backend_type(max_workers=1) as backend:
-        return await backend.run(parse_in_worker, text)
+class ChecksumParser(Parser):
+    """A CPU-bound parser: one event carrying the checksum of the whole input."""
+
+    @property
+    @override
+    def name(self) -> str:
+        return "checksum"
+
+    @property
+    @override
+    def version(self) -> str:
+        return "1"
+
+    @property
+    @override
+    def capabilities(self) -> ParserCapabilities:
+        return ParserCapabilities(deterministic=True, parallel_safe=True)
+
+    @override
+    async def parse(self, source: object, *, context: ParseContext | None = None) -> ParseResult:
+        if not isinstance(source, str):
+            raise TypeError("checksum input must be text")
+        checksum = cpu_heavy_parse(source)
+        return ParseResult(
+            events=(ParsedEvent("checksum", {"checksum": checksum}),),
+            parser_name=self.name,
+            parser_version=self.version,
+        )
 
 
-async def execute_async_backend(text: str) -> ParseResult:
-    async with AsyncExecutionBackend() as backend:
-        return await backend.run(parse_in_worker, text)
+async def execute_backend(text: str, backend: ExecutionBackend) -> ParseResult:
+    async with backend:
+        engine = ParseEngine(backend=backend)
+        return await engine.parse(ParseRequest(parser=ApplicationLogParser(), source=text))
+
+
+def partition_input(partition: Partition) -> ParseInput:
+    return ParseInput(
+        partition.content,
+        ParseContext(
+            source_id=partition.source_id,
+            partition_id=partition.partition_id,
+            source_offset=partition.start_offset,
+        ),
+    )
 
 
 async def execute_partitioned_process(
@@ -112,12 +137,10 @@ async def execute_partitioned_process(
         lines,
         capabilities=parser.capabilities,
     )
+    inputs = (partition_input(partition) async for partition in partitions)
     async with ProcessExecutionBackend(max_workers=2) as backend:
-        async for result in backend.map(
-            parse_partition,
-            partitions,
-            max_in_flight=4,
-        ):
+        request = BatchParseRequest(parser=parser, inputs=inputs, max_concurrency=4)
+        async for result in ParseEngine(backend=backend).parse_stream(request):
             event_count += len(result.events)
             partition_count += 1
     return event_count, partition_count
@@ -125,27 +148,30 @@ async def execute_partitioned_process(
 
 async def execute_cpu_heavy_process(text: str) -> int:
     async with ProcessExecutionBackend(max_workers=1) as backend:
-        return await backend.run(cpu_heavy_parse, text)
+        engine = ParseEngine(backend=backend)
+        result = await engine.parse(ParseRequest(parser=ChecksumParser(), source=text))
+    checksum = result.events[0].attributes["checksum"]
+    if not isinstance(checksum, int):
+        raise TypeError("checksum parser returned a non-integer checksum")
+    return checksum
 
 
 async def consume_stream(parser: ApplicationLogParser, lines: list[str]) -> int:
     total = 0
-    async for item in ParseEngine().parse_iter(parser, lines):
+    request = BatchParseRequest(parser=parser, inputs=(ParseInput(line) for line in lines))
+    async for item in ParseEngine().parse_stream(request):
         total += len(item.events)
     return total
 
 
 async def consume_concurrent_stream(lines: list[str]) -> int:
-    async def source():
+    async def source() -> AsyncIterator[ParseInput]:
         for line in lines:
-            yield line
+            yield ParseInput(line)
 
     event_count = 0
-    async for result in ParseEngine().parse_async_iter(
-        ApplicationLogParser(),
-        source(),
-        max_concurrency=32,
-    ):
+    request = BatchParseRequest(parser=ApplicationLogParser(), inputs=source(), max_concurrency=32)
+    async for result in ParseEngine().parse_stream(request):
         event_count += len(result.events)
     return event_count
 
@@ -216,16 +242,15 @@ async def run(record_count: int) -> list[Measurement]:
     measurement["serialized_bytes"] = len(payload.encode("utf-8"))
     measurements.append(measurement)
 
-    measurement, backend_result = await measure(
-        "async_backend", lambda: execute_async_backend(text)
+    backends: tuple[tuple[str, Callable[[], ExecutionBackend]], ...] = (
+        ("async", AsyncExecutionBackend),
+        ("thread", lambda: ThreadExecutionBackend(max_workers=1)),
+        ("process", lambda: ProcessExecutionBackend(max_workers=1)),
     )
-    measurement["event_count"] = len(backend_result.events)
-    measurements.append(measurement)
-
-    for backend_name, use_process in (("thread", False), ("process", True)):
+    for backend_name, make_backend in backends:
         measurement, backend_result = await measure(
             f"{backend_name}_backend",
-            lambda process=use_process: execute_backend(text, process=process),
+            lambda make_backend=make_backend: execute_backend(text, make_backend()),
         )
         measurement["event_count"] = len(backend_result.events)
         measurements.append(measurement)

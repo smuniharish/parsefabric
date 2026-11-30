@@ -1,6 +1,7 @@
-AsyncExecutionBackend    ['timeout']
-ThreadExecutionBackend   ['timeout']
-ProcessExecutionBackend  ['timeout']
+AsyncExecutionBackend    8 inputs, events ['timeout']
+ThreadExecutionBackend   8 inputs, events ['timeout']
+ProcessExecutionBackend  8 inputs, events ['timeout']
+ExecutorBackend          8 inputs, events ['timeout']
 identical results: True
-mapped 8 inputs, 8 events
-audited submissions: 8
+streamed 8 inputs, 8 events
+audited executions: 8 by ['application-log']

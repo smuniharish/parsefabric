@@ -70,7 +70,7 @@ async def test_endurance_records_worker_failure(
     async def fail(*args: object, **kwargs: object) -> object:
         raise RuntimeError("injected worker failure")
 
-    monkeypatch.setattr(AsyncExecutionBackend, "run", fail)
+    monkeypatch.setattr(AsyncExecutionBackend, "execute", fail)
     path = tmp_path / "failed.json"
     with pytest.raises(RuntimeError, match="injected worker failure"):
         await run(report_path=path, duration=1, records=2)
@@ -88,7 +88,7 @@ async def test_endurance_enforces_cycle_deadline(
         await asyncio.sleep(10)
         raise AssertionError("cycle deadline should interrupt the worker")
 
-    monkeypatch.setattr(AsyncExecutionBackend, "run", stall)
+    monkeypatch.setattr(AsyncExecutionBackend, "execute", stall)
     path = tmp_path / "timeout.json"
     with pytest.raises(TimeoutError):
         await run(report_path=path, duration=1, cycle_timeout=0.01)

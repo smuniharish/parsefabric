@@ -24,8 +24,16 @@ from parsefabric.observability import (
     ObservabilitySink,
     OpenTelemetryObservabilitySink,
 )
-from parsefabric.parser import AsyncParser, DeterministicParser, SemanticParser
+from parsefabric.parser import DeterministicParser, SemanticParser
 from parsefabric.registry import InMemoryParserRegistry
+from parsefabric.requests import (
+    AggregateRequest,
+    BatchParseRequest,
+    MaterializeRequest,
+    MergeRequest,
+    ParseInput,
+    ParseRequest,
+)
 from tests.support.parsers import StatefulSequenceParser
 
 
@@ -40,14 +48,19 @@ class RecordingSink(ObservabilitySink):
 async def test_cancelling_a_waiting_stream_reports_the_cancelled_stream() -> None:
     entered = asyncio.Event()
 
-    class BlockingParser(AsyncParser):
-        async def parse(self, source, context=None) -> ParseResult:
+    class BlockingParser(SemanticParser):
+        async def parse(self, source, *, context=None) -> ParseResult:
             entered.set()
             await asyncio.Event().wait()
             return ParseResult()
 
     sink = RecordingSink()
-    stream = ParseEngine(sink).parse_async_iter(BlockingParser(name="blocked"), ["first", "second"])
+    stream = ParseEngine(sink=sink).parse_stream(
+        BatchParseRequest(
+            parser=BlockingParser(name="blocked"),
+            inputs=[ParseInput("first"), ParseInput("second")],
+        )
+    )
 
     # The stream is suspended inside its own wait, so the cancellation of the
     # consumer is delivered to the stream rather than to a finished generator.
@@ -70,7 +83,7 @@ async def test_cancelling_a_waiting_stream_reports_the_cancelled_stream() -> Non
     assert {event.parser_name for event in sink.events} == {"blocked"}
 
 
-class AsyncEchoParser(AsyncParser):
+class AsyncEchoParser(SemanticParser):
     def __init__(self) -> None:
         super().__init__(name="async-echo")
 
@@ -78,11 +91,11 @@ class AsyncEchoParser(AsyncParser):
     def capabilities(self) -> ParserCapabilities:
         return ParserCapabilities(parallel_safe=True)
 
-    async def parse(self, source, context=None) -> ParseResult:
+    async def parse(self, source, *, context=None) -> ParseResult:
         return ParseResult(events=(ParsedEvent("echo", {"value": source}),))
 
 
-class SlowAsyncParser(AsyncParser):
+class SlowSemanticParser(SemanticParser):
     def __init__(self) -> None:
         super().__init__(name="slow-async")
         self.active = 0
@@ -92,7 +105,7 @@ class SlowAsyncParser(AsyncParser):
     def capabilities(self) -> ParserCapabilities:
         return ParserCapabilities(parallel_safe=True)
 
-    async def parse(self, source, context=None) -> ParseResult:
+    async def parse(self, source, *, context=None) -> ParseResult:
         self.active += 1
         self.peak_active = max(self.peak_active, self.active)
         await asyncio.sleep(0.005)
@@ -103,8 +116,12 @@ class SlowAsyncParser(AsyncParser):
 async def test_engine_enriches_result_and_emits_lifecycle() -> None:
     sink = RecordingSink()
     parser = ApplicationLogParser()
-    result = await ParseEngine(sink).parse(
-        parser, "ERROR: unavailable", ParseContext(source_id="app", partition_id="p0")
+    result = await ParseEngine(sink=sink).parse(
+        ParseRequest(
+            parser=parser,
+            source="ERROR: unavailable",
+            context=ParseContext(source_id="app", partition_id="p0"),
+        )
     )
     assert result.events[0].evidence.partition_id == "p0"
     names = [event.name for event in sink.events]
@@ -121,7 +138,7 @@ async def test_engine_reuses_events_when_evidence_is_already_complete(
     context: ParseContext | None,
 ) -> None:
     parser = ApplicationLogParser()
-    original = await parser.parse("ERROR timeout", context)
+    original = await parser.parse("ERROR timeout", context=context)
     enriched = ParseEngine._enrich(parser, original, context)
     assert enriched == original
     assert all(
@@ -149,8 +166,8 @@ async def test_logging_sink_emits_structured_lifecycle_fields_without_input() ->
     )
     with capture_logs() as logs:
         await LoggingObservabilitySink().emit(event)
-        await ParseEngine(LoggingObservabilitySink()).parse(
-            ApplicationLogParser(), "ERROR: private customer credential"
+        await ParseEngine(sink=LoggingObservabilitySink()).parse(
+            ParseRequest(parser=ApplicationLogParser(), source="ERROR: private customer credential")
         )
 
     assert logs[0] == {
@@ -187,8 +204,10 @@ async def test_logging_sink_accepts_application_configured_structlog_logger() ->
 async def test_continue_on_error_is_explicit() -> None:
     parser = ApplicationLogParser()
     with pytest.raises(TypeError):
-        await ParseEngine().parse(parser, object())
-    tolerant = await ParseEngine().parse(parser, object(), continue_on_error=True)
+        await ParseEngine().parse(ParseRequest(parser=parser, source=object()))
+    (tolerant,) = await ParseEngine().parse_batch(
+        BatchParseRequest(parser=parser, inputs=[ParseInput(object())], continue_on_error=True)
+    )
     assert tolerant.errors[0].error_type == "TypeError"
 
 
@@ -222,13 +241,13 @@ async def test_registry_registers_batches_atomically() -> None:
 @pytest.mark.asyncio
 async def test_async_parser_contract_runs_natively() -> None:
     async def source():
-        yield "one"
-        yield "two"
+        yield ParseInput("one")
+        yield ParseInput("two")
 
     results = [
         result
-        async for result in ParseEngine().parse_async_iter(
-            AsyncEchoParser(), source(), max_concurrency=2
+        async for result in ParseEngine().parse_stream(
+            BatchParseRequest(parser=AsyncEchoParser(), inputs=source(), max_concurrency=2)
         )
     ]
     assert {str(result.events[0].attributes["value"]) for result in results} == {
@@ -239,27 +258,25 @@ async def test_async_parser_contract_runs_natively() -> None:
 
 @pytest.mark.asyncio
 async def test_async_stream_rejects_unsafe_concurrency() -> None:
-    async def source():
-        yield "first"
-
     with pytest.raises(CapabilityError, match="parallel execution"):
-        async for _ in ParseEngine().parse_async_iter(
-            StatefulSequenceParser(), source(), max_concurrency=2
-        ):
-            pass
+        BatchParseRequest(
+            parser=StatefulSequenceParser(), inputs=[ParseInput("first")], max_concurrency=2
+        )
 
 
 @pytest.mark.asyncio
 async def test_async_stream_bounds_outstanding_work() -> None:
-    parser = SlowAsyncParser()
+    parser = SlowSemanticParser()
 
     async def source():
         for value in range(9):
-            yield value
+            yield ParseInput(value)
 
     results = [
         result
-        async for result in ParseEngine().parse_async_iter(parser, source(), max_concurrency=2)
+        async for result in ParseEngine().parse_stream(
+            BatchParseRequest(parser=parser, inputs=source(), max_concurrency=2)
+        )
     ]
     assert len(results) == 9
     assert parser.peak_active == 2
@@ -267,11 +284,11 @@ async def test_async_stream_bounds_outstanding_work() -> None:
 
 async def test_engine_checks_aggregation_capability_and_emits_events() -> None:
     sink = RecordingSink()
-    engine = ParseEngine(sink)
+    engine = ParseEngine(sink=sink)
     parser = ApplicationLogParser()
     events = (await parser.parse("database timeout")).events
-    partial = await engine.aggregate(parser, events)
-    merged = await engine.merge_aggregates(parser, partial)
+    partial = await engine.aggregate(AggregateRequest(parser=parser, events=events))
+    merged = await engine.merge_aggregates(MergeRequest(parser=parser, aggregates=partial))
     assert merged[0].count == 1
     assert [event.name for event in sink.events] == [
         "AggregationStarted",
@@ -280,7 +297,7 @@ async def test_engine_checks_aggregation_capability_and_emits_events() -> None:
         "AggregationCompleted",
     ]
     with pytest.raises(CapabilityError, match="aggregation"):
-        await engine.aggregate(StatefulSequenceParser(), ())
+        await engine.aggregate(AggregateRequest(parser=StatefulSequenceParser(), events=()))
 
 
 async def test_custom_parsers_choose_their_aggregator() -> None:
@@ -293,12 +310,18 @@ async def test_custom_parsers_choose_their_aggregator() -> None:
 
     parser = CountingParser()
     engine = ParseEngine()
-    result = await engine.parse(parser, "ERROR: database timeout\nERROR: database timeout")
-    aggregates = await engine.aggregate(parser, result.events)
+    result = await engine.parse(
+        ParseRequest(parser=parser, source="ERROR: database timeout\nERROR: database timeout")
+    )
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     assert all(isinstance(item, CountAggregate) for item in aggregates)
     assert {item.count for item in aggregates} == {2}
     with pytest.raises(CapabilityError, match="lossy aggregator"):
-        await engine.materialize(parser, "ERROR: database timeout", aggregates)
+        await engine.materialize(
+            MaterializeRequest(
+                parser=parser, source="ERROR: database timeout", aggregates=aggregates
+            )
+        )
 
 
 async def test_standalone_aggregators_group_parsed_events() -> None:
@@ -316,7 +339,7 @@ async def test_standalone_aggregators_group_parsed_events() -> None:
 
 async def test_all_parser_types_have_awaitable_aggregation() -> None:
     class SemanticEcho(SemanticParser):
-        async def parse(self, source, context=None) -> ParseResult:
+        async def parse(self, source, *, context=None) -> ParseResult:
             return ParseResult(events=(ParsedEvent("echo"),))
 
     parsers = (ApplicationLogParser(), SemanticEcho(name="semantic"), AsyncEchoParser())
@@ -416,7 +439,9 @@ async def test_engine_lifecycle_is_grouped_in_one_parse_span() -> None:
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     sink = OpenTelemetryObservabilitySink(provider.get_tracer("parsefabric-tests"))
 
-    await ParseEngine(sink).parse(ApplicationLogParser(), "database timeout")
+    await ParseEngine(sink=sink).parse(
+        ParseRequest(parser=ApplicationLogParser(), source="database timeout")
+    )
 
     spans = exporter.get_finished_spans()
     assert len(spans) == 1
@@ -429,21 +454,19 @@ async def test_engine_lifecycle_is_grouped_in_one_parse_span() -> None:
     ]
 
 
-async def test_async_parser_cannot_be_instantiated_without_parse() -> None:
-    class IncompleteAsyncParser(AsyncParser):
+async def test_semantic_parser_cannot_be_instantiated_without_parse() -> None:
+    class IncompleteSemanticParser(SemanticParser):
         def __init__(self) -> None:
             super().__init__(name="incomplete")
 
-    import pytest
-
     with pytest.raises(TypeError, match="Can't instantiate abstract class"):
         # pyrefly: ignore[bad-instantiation]
-        IncompleteAsyncParser()
+        IncompleteSemanticParser()
 
 
 async def test_parsers_get_the_package_aggregator_by_default() -> None:
     class ParseOnly(SemanticParser):
-        async def parse(self, source, context=None) -> ParseResult:
+        async def parse(self, source, *, context=None) -> ParseResult:
             return ParseResult(events=(ParsedEvent("echo", {"message": "hi"}),))
 
     parser = ParseOnly(name="parse-only")
@@ -451,11 +474,16 @@ async def test_parsers_get_the_package_aggregator_by_default() -> None:
     assert parser.aggregator.lossless
     assert not parser.aggregator.requires_source
     engine = ParseEngine()
-    result = await engine.parse(parser, "x")
-    aggregates = await engine.aggregate(parser, result.events)
+    result = await engine.parse(ParseRequest(parser=parser, source="x"))
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     (document,) = aggregates
     assert document.groups[0].evidence[0].message == "hi"
-    assert await engine.materialize(parser, "x", aggregates) == result.events
+    assert (
+        await engine.materialize(
+            MaterializeRequest(parser=parser, source="x", aggregates=aggregates)
+        )
+        == result.events
+    )
 
     deterministic = ApplicationLogParser()
     assert deterministic.aggregator.requires_source

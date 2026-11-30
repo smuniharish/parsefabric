@@ -12,7 +12,7 @@ data and still rebuild every original event exactly.
 
 ## Aggregate events
 
-`ParseEngine.aggregate(parser, events)` (or `parser.aggregate(events)`)
+`ParseEngine.aggregate(AggregateRequest(parser=..., events=...))` (or `parser.aggregate(events)`)
 aggregates the events of **one source document**, in source order, with the
 parser's aggregator, a lossless `EvidenceAggregator` unless the parser
 [chooses another](../extending/aggregators.md):
@@ -96,7 +96,8 @@ so a stored document is either fully valid or rejected.
 
 ## Rebuild the events
 
-`ParseEngine.materialize(parser, source, aggregates, context)` rebuilds the
+`ParseEngine.materialize(MaterializeRequest(parser=..., source=..., aggregates=...,
+context=...))` rebuilds the
 original events and verifies them: it aggregates the candidate events again
 and requires an exact match with the stored aggregates, checksums included.
 For reproducible parsers the candidates come from parsing `source` with
@@ -126,16 +127,17 @@ associative and commutative, which suits distributed counting:
 ```python
 import asyncio
 
-from parsefabric import ParseEngine
+from parsefabric import ParseEngine, ParseRequest
 from parsefabric.aggregation import EventAggregator
 from parsefabric.builtins import ApplicationLogParser
 
 
 async def main() -> None:
-    result = await ParseEngine().parse(
-        ApplicationLogParser(),
-        "db timeout\ndb timeout\nservice down\ndb timeout\n",
+    request = ParseRequest(
+        parser=ApplicationLogParser(),
+        source="db timeout\ndb timeout\nservice down\ndb timeout\n",
     )
+    result = await ParseEngine().parse(request)
     counts = await EventAggregator(group_by=("message",)).aggregate(result.events)
     for count in counts:
         print(count.event_type, count.key_attributes, count.count)
@@ -156,7 +158,7 @@ For unbounded streams, `EventAggregator.accumulator()` returns an
 
 ## Measure the savings
 
-`await measure_compression(source, output)` compares sizes in bytes and in
+`await measure_compression(source, output=...)` compares sizes in bytes and in
 tokens, which helps when aggregates feed a language model.
 `CompressionMetrics` reports `input_bytes`, `output_bytes`, `bytes_saved`,
 `reduction_percent` and the same figures for tokens. The default

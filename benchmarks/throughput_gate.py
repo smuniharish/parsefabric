@@ -14,27 +14,30 @@ import time
 from typing import TYPE_CHECKING
 
 from parsefabric.builtins import ApplicationLogParser
+from parsefabric.engine import ParseEngine
 from parsefabric.execution import (
     AsyncExecutionBackend,
     ExecutionBackend,
     ProcessExecutionBackend,
     ThreadExecutionBackend,
 )
-from parsefabric.models import ParseContext, ParseResult
+from parsefabric.models import ParseContext
 from parsefabric.partitioning import LinePartitioner, Partition
+from parsefabric.requests import BatchParseRequest, ParseInput
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator
 
 
-async def parse_partition(partition: Partition) -> ParseResult:
-    return await ApplicationLogParser().parse(
-        partition.content,
-        ParseContext(
-            partition_id=partition.partition_id,
-            source_offset=partition.start_offset,
-        ),
-    )
+async def partition_inputs(partitions: AsyncIterator[Partition]) -> AsyncIterator[ParseInput]:
+    async for partition in partitions:
+        yield ParseInput(
+            partition.content,
+            ParseContext(
+                partition_id=partition.partition_id,
+                source_offset=partition.start_offset,
+            ),
+        )
 
 
 def records(count: int) -> Iterator[str]:
@@ -47,17 +50,19 @@ async def trial(
     *,
     count: int,
     partition_lines: int,
-    max_in_flight: int,
+    max_concurrency: int,
 ) -> float:
     partitioner = LinePartitioner(max_lines=partition_lines)
     parser = ApplicationLogParser()
     start = time.perf_counter()
     event_count = 0
-    async for result in backend.map(
-        parse_partition,
-        partitioner.partition(records(count), capabilities=parser.capabilities),
-        max_in_flight=max_in_flight,
-    ):
+    partitions = partitioner.partition(records(count), capabilities=parser.capabilities)
+    request = BatchParseRequest(
+        parser=parser,
+        inputs=partition_inputs(partitions),
+        max_concurrency=max_concurrency,
+    )
+    async for result in ParseEngine(backend=backend).parse_stream(request):
         event_count += len(result.events)
     elapsed = time.perf_counter() - start
     if event_count != count:
@@ -71,7 +76,7 @@ async def benchmark(
     count: int,
     partition_lines: int,
     workers: int,
-    max_in_flight: int,
+    max_concurrency: int,
     warmups: int,
     samples: int,
     minimum: float | None,
@@ -90,14 +95,14 @@ async def benchmark(
                 backend,
                 count=count,
                 partition_lines=partition_lines,
-                max_in_flight=max_in_flight,
+                max_concurrency=max_concurrency,
             )
         elapsed_samples = [
             await trial(
                 backend,
                 count=count,
                 partition_lines=partition_lines,
-                max_in_flight=max_in_flight,
+                max_concurrency=max_concurrency,
             )
             for _ in range(samples)
         ]
@@ -112,7 +117,7 @@ async def benchmark(
         "records": count,
         "partition_lines": partition_lines,
         "workers": workers if backend_name != "async" else 1,
-        "max_in_flight": max_in_flight,
+        "max_concurrency": max_concurrency,
         "warmups": warmups,
         "samples": samples,
         "elapsed_seconds": elapsed_samples,
@@ -151,7 +156,7 @@ def main() -> int:
     parser.add_argument("--records", type=positive_int, default=100_000)
     parser.add_argument("--partition-lines", type=positive_int, default=1_000)
     parser.add_argument("--workers", type=positive_int, default=2)
-    parser.add_argument("--max-in-flight", type=positive_int, default=4)
+    parser.add_argument("--max-concurrency", type=positive_int, default=4)
     parser.add_argument("--warmups", type=nonnegative_int, default=1)
     parser.add_argument("--samples", type=positive_int, default=5)
     parser.add_argument("--min-records-per-second", type=positive_rate)
@@ -162,7 +167,7 @@ def main() -> int:
             count=args.records,
             partition_lines=args.partition_lines,
             workers=args.workers,
-            max_in_flight=args.max_in_flight,
+            max_concurrency=args.max_concurrency,
             warmups=args.warmups,
             samples=args.samples,
             minimum=args.min_records_per_second,

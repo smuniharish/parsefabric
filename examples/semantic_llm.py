@@ -26,7 +26,7 @@ from pathlib import Path
 from llm_summary_openai_compatible import open_model
 from mixed_custom_and_builtin import make_parser
 
-from parsefabric import ParseContext, ParsedEvent, ParseResult
+from parsefabric import ParseContext, ParsedEvent, ParseRequest, ParseResult
 from parsefabric.aggregation import EvidenceAggregate, EvidenceAggregator
 from parsefabric.engine import ParseEngine
 from parsefabric.errors import ParseError, SummaryValidationError
@@ -83,7 +83,7 @@ class IncidentSemanticParser(SemanticParser):
             "against the supplied source records. Do not infer SQL execution.",
         )
 
-    async def parse(self, source: object, context: ParseContext | None = None) -> ParseResult:
+    async def parse(self, source: object, *, context: ParseContext | None = None) -> ParseResult:
         if isinstance(source, bytes):
             text = source.decode("utf-8", errors="strict")
         elif isinstance(source, str):
@@ -164,15 +164,13 @@ async def run(
     parser = IncidentSemanticParser(model)
     source = SOURCE.read_text(encoding="utf-8")
     context = ParseContext(source_id=SOURCE.name)
-    result = await ParseEngine().parse(
-        parser,
-        source,
-        context,
-    )
+    result = await ParseEngine().parse(ParseRequest(parser=parser, source=source, context=context))
     aggregates = await parser.aggregate(result.events)
     if summarize:
         source_parser = make_parser(timestamped=True)
-        source_result = await ParseEngine().parse(source_parser, source, context)
+        source_result = await ParseEngine().parse(
+            ParseRequest(parser=source_parser, source=source, context=context)
+        )
         source_aggregates = await EvidenceAggregator(reproducible=False).aggregate(
             source_result.events
         )
@@ -183,7 +181,7 @@ async def run(
                 "and remaining uncertainty using only this source evidence. Cite the "
                 "specific supporting lines and preserve their chronological order."
             ),
-        ).summarize_result(result, source_aggregates)
+        ).summarize_result(result, aggregates=source_aggregates)
     return result, aggregates
 
 

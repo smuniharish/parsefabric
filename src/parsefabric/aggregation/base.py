@@ -225,6 +225,7 @@ class Aggregator[AggregateT: Aggregate](ABC):
     async def materialize(
         self,
         aggregates: Sequence[Aggregate],  # noqa: ARG002 - lossless aggregators override
+        *,
         events: Sequence[ParsedEvent] | None = None,  # noqa: ARG002
     ) -> tuple[ParsedEvent, ...]:
         """Rebuild and verify the original events.

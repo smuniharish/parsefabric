@@ -6,10 +6,13 @@ result, depending on what you ask for.
 
 ## Parsing
 
-- Parser exceptions propagate by default. With `continue_on_error=True`, the
-  engine records the failure as a `ParseIssue` in the result's `errors` and
-  emits a `ParseFailed` lifecycle event, so one bad input does not stop a
-  stream.
+- Parser exceptions propagate by default. In a `BatchParseRequest` with
+  `continue_on_error=True`, the engine records the failure as a `ParseIssue`
+  in that input's result `errors` and emits a `ParseFailed` lifecycle event,
+  so one bad input does not stop a stream. `engine.parse` always raises.
+- An engine `timeout` raises `TimeoutError`, which `continue_on_error` also
+  turns into a `ParseIssue`. The timeout covers time spent waiting for a
+  worker; work already running in a thread or process keeps running.
 - Cancellation always propagates; it is never converted into a parse issue.
 - Some parsers record expected problems themselves. `JSONParser` and
   `CLIOutputParser` return an `unparsed` event plus a `ParseIssue` for input
@@ -25,10 +28,13 @@ result, depending on what you ask for.
 
 ## Streams and execution
 
-- Closing or cancelling a `parse_async_iter` stream cancels the outstanding
-  parses and waits for them to settle.
-- `ExecutionBackend.map` raises the first failure and cancels the remaining
-  calls.
+- Closing or cancelling a `parse_stream` iterator cancels the outstanding
+  parses and waits for them to settle. Without `continue_on_error`, the first
+  failure is raised and the remaining parses are cancelled.
+- `ProcessExecutionBackend` and `ExecutorBackend` with a process pool raise
+  `ExecutionError` for a request that cannot be pickled, before anything is
+  submitted.
+- A backend that is shut down raises `RuntimeError` for new work.
 - Python cannot interrupt work that is already running in a thread or a
   process. Cancelling stops waiting for it, and `shutdown` waits for it to
   finish. Shutdown is idempotent.
@@ -36,6 +42,14 @@ result, depending on what you ask for.
   `BrokenProcessPool` and refuses further work. It does not restart workers or
   resubmit work: shut it down, create a new backend, and decide whether the
   work is safe to repeat.
+
+## Provenance
+
+- A failing provenance recorder is logged on the `parsefabric.provenance`
+  logger and never changes the result, unless the engine is built with
+  `strict_provenance=True`, which raises `ProvenanceError`.
+- A recorder failure for a parse that itself failed is only logged, so the
+  parse error is the one you see. See [provenance](../guide/provenance.md).
 
 ## Aggregation and storage
 
@@ -71,3 +85,5 @@ from `ValueError`.
 | `RegistryError` | A registry operation is invalid |
 | `DuplicateParserError` | A parser name is already registered |
 | `SummaryValidationError` | A language-model summary did not pass review |
+| `ExecutionError` | An execution backend cannot run a request, for example because it cannot be pickled |
+| `ProvenanceError` | A provenance recorder failed while the engine enforces strict provenance |

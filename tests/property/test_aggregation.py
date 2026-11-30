@@ -73,7 +73,7 @@ def test_serialized_aggregates_materialize_the_original_events(
     assert decoded == list(aggregates)
     # pyrefly: ignore[missing-attribute]
     random.shuffle(decoded)
-    restored = _run(aggregator.materialize(decoded, events if reproducible else None))
+    restored = _run(aggregator.materialize(decoded, events=events if reproducible else None))
     assert restored == tuple(events)
 
 
@@ -87,7 +87,7 @@ def test_materialize_rejects_any_altered_event(events: list[ParsedEvent]) -> Non
         altered = list(events)
         altered[index] = replace(event, severity=f"{event.severity}!")
         try:
-            _run(aggregator.materialize(aggregates, altered))
+            _run(aggregator.materialize(aggregates, events=altered))
         except IntegrityError:
             continue
         raise AssertionError("an altered event was accepted")

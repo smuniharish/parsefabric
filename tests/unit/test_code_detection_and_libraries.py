@@ -19,6 +19,7 @@ from parsefabric.builtins import (
 from parsefabric.engine import ParseEngine
 from parsefabric.errors import ConfigurationError
 from parsefabric.patterns import RegexPattern
+from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
 
 PROSE = [
     "operator note: customer support notified",
@@ -185,8 +186,13 @@ async def test_mixed_content_detects_code_blocks_by_language() -> None:
     ]
     assert [event.evidence.line_number for event in result.events] == list(range(1, 13))
     engine = ParseEngine()
-    aggregates = await engine.aggregate(parser, result.events)
-    assert await engine.materialize(parser, source, aggregates) == result.events
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
+    assert (
+        await engine.materialize(
+            MaterializeRequest(parser=parser, source=source, aggregates=aggregates)
+        )
+        == result.events
+    )
     disabled = await MixedContentParser(code_detector=None).parse(source)
     assert {event.event_type for event in disabled.events[:8]} == {"other"}
     with pytest.raises(ValueError, match="reserved"):
@@ -213,7 +219,7 @@ async def test_cli_output_parser_uses_jc_command_parsers() -> None:
     )
     parser = CLIOutputParser(command="df")
     engine = ParseEngine()
-    result = await engine.parse(parser, source)
+    result = await engine.parse(ParseRequest(parser=parser, source=source))
     assert [event.attributes["mounted_on"] for event in result.events] == [
         "/",
         "/dev/shm",
@@ -221,8 +227,13 @@ async def test_cli_output_parser_uses_jc_command_parsers() -> None:
     assert result.events[0].attributes["use_percent"] == 70
     assert {event.evidence.pattern_name for event in result.events} == {"df"}
     assert not parser.capabilities.partitionable
-    aggregates = await engine.aggregate(parser, result.events)
-    assert await engine.materialize(parser, source, aggregates) == result.events
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
+    assert (
+        await engine.materialize(
+            MaterializeRequest(parser=parser, source=source, aggregates=aggregates)
+        )
+        == result.events
+    )
     (kv,) = (await CLIOutputParser(command="kv").parse("name=shop\nport=8080")).events
     assert kv.attributes == {"name": "shop", "port": "8080"}
     failed = await CLIOutputParser(command="uptime").parse("garbage")

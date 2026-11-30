@@ -53,7 +53,7 @@ async def test_worker_json_round_trip_preserves_evidence() -> None:
         source_id="app.log", correlation_id="c-1", partition_id="p-1", source_offset=100
     )
     actual = loads_result(parse_job(json.dumps(make_job("database timeout", context))))
-    assert actual == await ApplicationLogParser().parse("database timeout", context)
+    assert actual == await ApplicationLogParser().parse("database timeout", context=context)
     assert actual.events[0].evidence.source_id == "app.log"
     assert actual.events[0].evidence.partition_id == "p-1"
     assert actual.events[0].evidence.start_offset == 100
@@ -65,7 +65,7 @@ async def test_batch_preserves_input_order_and_exact_local_parity() -> None:
     result = SparkBatchParser(spark).parse(iter(jobs), partitions=2)
     assert result == [
         await ApplicationLogParser().parse(
-            f"database timeout {i}", ParseContext(source_id=f"{i}.log")
+            f"database timeout {i}", context=ParseContext(source_id=f"{i}.log")
         )
         for i in range(4)
     ]
@@ -183,7 +183,7 @@ async def test_sample_rejects_wrong_count_and_mismatched_evidence(
     with pytest.raises(AssertionError, match="returned 0 records; expected 1"):
         measure_batch(parser, entries, clock=iter((1.0, 2.0)).__next__)
     wrong = await ApplicationLogParser().parse(
-        "database timeout", ParseContext(source_id="wrong.log")
+        "database timeout", context=ParseContext(source_id="wrong.log")
     )
     monkeypatch.setattr(parser, "parse", lambda jobs, partitions: [wrong])
     with pytest.raises(AssertionError, match="results or evidence differ"):
@@ -227,7 +227,7 @@ async def test_worker_accepts_mixed_content_job_with_exact_local_parity() -> Non
     assert job["parser_name"] == "mixed-content"
     assert job["parser_version"] == "1"
     actual = loads_result(parse_job(json.dumps(job)))
-    expected = await mixed_parser().parse(MIXED_SOURCE, context)
+    expected = await mixed_parser().parse(MIXED_SOURCE, context=context)
     assert actual == expected
     assert actual.parser_name == "mixed-content"
     assert actual.parser_version == "1"
@@ -242,8 +242,10 @@ async def test_batch_runs_mixed_content_jobs_alongside_application_log_jobs() ->
     ]
     actual = SparkBatchParser(spark).parse(jobs, partitions=2)
     assert actual == [
-        await ApplicationLogParser().parse("database timeout", ParseContext(source_id="0.log")),
-        await mixed_parser().parse(MIXED_SOURCE, ParseContext(source_id="1.log")),
+        await ApplicationLogParser().parse(
+            "database timeout", context=ParseContext(source_id="0.log")
+        ),
+        await mixed_parser().parse(MIXED_SOURCE, context=ParseContext(source_id="1.log")),
     ]
 
 
@@ -256,7 +258,7 @@ def test_make_job_rejects_parser_outside_the_allowlist() -> None:
 
 async def test_summarize_result_reports_counts_types_and_provenance_without_raw_source() -> None:
     context = ParseContext(source_id="mixed.log", correlation_id="c-mixed")
-    result = await mixed_parser().parse(MIXED_SOURCE, context)
+    result = await mixed_parser().parse(MIXED_SOURCE, context=context)
     summary = summarize_result(result)
     assert summary["parser_name"] == "mixed-content"
     assert summary["parser_version"] == "1"

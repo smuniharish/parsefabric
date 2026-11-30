@@ -2,8 +2,9 @@
 
 Runs offline and changes nothing. Prints one PASS, FAIL, or INFO line per check:
 
-    python scripts/verify_setup.py              # core; LangChain too when installed
+    python scripts/verify_setup.py              # core; LangChain and agxai when installed
     python scripts/verify_setup.py --langchain  # require the LangChain extra
+    python scripts/verify_setup.py --agxai      # require the agxai extra
     python scripts/verify_setup.py --json       # one JSON object on stdout
 
 Exit codes: 0 every check passed, 1 a check failed.
@@ -20,16 +21,19 @@ import sys
 from importlib import metadata
 
 REQUIRED: dict[str, tuple[tuple[int, ...], tuple[int, ...] | None]] = {
-    "jc": ((1, 26, 2), (2,)),
+    "jc": ((1, 26, 3), (2,)),
     "opentelemetry-api": ((1, 45, 2), (2,)),
-    "pydantic": ((2, 14, 3), (3,)),
+    "pydantic": ((2, 14, 4), (3,)),
     "structlog": ((26, 1, 0), None),
-    "tree-sitter": ((0, 26, 0), (1,)),
-    "tree-sitter-language-pack": ((1, 25, 0), (2,)),
+    "tree-sitter": ((0, 27, 0), (1,)),
+    "tree-sitter-language-pack": ((1, 28, 0), (2,)),
     "typing-extensions": ((4, 16, 0), (5,)),
 }
 LANGCHAIN: dict[str, tuple[tuple[int, ...], tuple[int, ...] | None]] = {
-    "langchain-core": ((1, 7, 6), (2,)),
+    "langchain-core": ((1, 8, 5), (2,)),
+}
+AGXAI: dict[str, tuple[tuple[int, ...], tuple[int, ...] | None]] = {
+    "agxai": ((1, 0, 3), (2,)),
 }
 OPTIONAL = ("langgraph", "opentelemetry-sdk")
 LOG = (
@@ -76,7 +80,15 @@ def dotted(version: tuple[int, ...]) -> str:
     return ".".join(map(str, version))
 
 
-def check_environment(*, langchain: bool) -> bool:
+def extra(distribution: str) -> str:
+    if distribution in LANGCHAIN:
+        return "langchain"
+    if distribution in AGXAI:
+        return "agxai"
+    return ""
+
+
+def check_environment(*, langchain: bool, agxai: bool) -> bool:
     report(
         sys.version_info >= (3, 12),
         f"Python {platform.python_version()} (3.12 or newer required)",
@@ -84,8 +96,12 @@ def check_environment(*, langchain: bool) -> bool:
     version = installed("parsefabric")
     if version is None:
         return report(False, "parsefabric is not installed: pip install parsefabric")
-    report(release(version)[:1] == (1,), f"parsefabric {version} (1.x expected by this skill)")
-    required = REQUIRED | LANGCHAIN if langchain else REQUIRED
+    report(release(version)[:1] == (2,), f"parsefabric {version} (2.x expected by this skill)")
+    required = dict(REQUIRED)
+    if langchain:
+        required |= LANGCHAIN
+    if agxai:
+        required |= AGXAI
     for distribution, (lowest, below) in required.items():
         found = installed(distribution)
         compatible = (
@@ -97,11 +113,7 @@ def check_environment(*, langchain: bool) -> bool:
         report(
             compatible,
             f"{distribution} {found or 'is not installed'} ({bounds} required)"
-            + (
-                '; install "parsefabric[langchain]"'
-                if distribution in LANGCHAIN and not compatible
-                else ""
-            ),
+            + (f'; install "parsefabric[{extra(distribution)}]"' if not compatible else ""),
         )
     extras = {name: installed(name) for name in OPTIONAL}
     present = [f"{name} {version}" for name, version in extras.items() if version]
@@ -115,22 +127,30 @@ def check_environment(*, langchain: bool) -> bool:
 
 
 async def check_parsing() -> None:
-    from parsefabric import ParseContext, ParseEngine
+    from parsefabric import (
+        AggregateRequest,
+        MaterializeRequest,
+        ParseContext,
+        ParseEngine,
+        ParseRequest,
+    )
     from parsefabric.builtins import ApplicationLogParser
 
     parser = ApplicationLogParser()
     engine = ParseEngine()
     context = ParseContext(source_id="verify.log")
-    result = await engine.parse(parser, LOG, context)
+    result = await engine.parse(ParseRequest(parser=parser, source=LOG, context=context))
     found = sorted({(event.event_type, event.evidence.line_number) for event in result.events})
     report(
         found == [("error", 2), ("error", 3), ("timeout", 2), ("timeout", 3)] and not result.errors,
         f"parsed {len(result.events)} events with line evidence: {found}",
     )
-    aggregates = await engine.aggregate(parser, result.events)
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     stored = await engine.serialize(aggregates)
     restored = await engine.deserialize(stored)
-    events = await engine.materialize(parser, LOG, restored, context)
+    events = await engine.materialize(
+        MaterializeRequest(parser=parser, source=LOG, aggregates=restored, context=context)
+    )
     report(
         restored == aggregates and events == result.events,
         f"lossless round trip through {len(stored)} stored characters",
@@ -143,11 +163,71 @@ async def check_mixed_content() -> None:
 
     parser = MixedContentParser(code_detector=None)
     text = LOG + "prose that no parser claims\n"
-    result = await parser.parse(text, ParseContext(source_id="mixed"))
+    result = await parser.parse(text, context=ParseContext(source_id="mixed"))
     kinds = [event.event_type for event in result.events]
     report(
         kinds == ["log", "log", "log", "other"] and not result.errors,
         f"mixed content kept every line: {kinds}",
+    )
+
+
+async def check_batch_and_provenance() -> None:
+    from parsefabric import (
+        BatchParseRequest,
+        ParseContext,
+        ParseEngine,
+        ParseInput,
+        ProvenanceRecord,
+        ProvenanceRecorder,
+    )
+    from parsefabric.builtins import ApplicationLogParser
+
+    class ListRecorder(ProvenanceRecorder):
+        def __init__(self) -> None:
+            self.records: list[ProvenanceRecord] = []
+
+        async def record(self, record: ProvenanceRecord) -> None:
+            self.records.append(record)
+
+    recorder = ListRecorder()
+    engine = ParseEngine(provenance=recorder)
+    inputs = [
+        ParseInput(line, ParseContext(source_id=f"line-{index}"))
+        for index, line in enumerate(LOG.splitlines(keepends=True))
+    ]
+    results = await engine.parse_batch(
+        BatchParseRequest(parser=ApplicationLogParser(), inputs=inputs, max_concurrency=2)
+    )
+    counts = [len(result.events) for result in results]
+    report(
+        counts == [0, 2, 2]
+        and all(record.succeeded for record in recorder.records)
+        and len(recorder.records) == 3,
+        f"parse_batch kept input order {counts}; {len(recorder.records)} provenance records",
+    )
+
+
+async def check_agxai() -> None:
+    from agxai import XAIRuntime
+
+    from parsefabric import ParseContext, ParseEngine, ParseRequest
+    from parsefabric.builtins import ApplicationLogParser
+    from parsefabric.integrations.agxai import PARSE_EVIDENCE_TYPE, AgxaiProvenanceRecorder
+
+    runtime = XAIRuntime()
+    try:
+        engine = ParseEngine(provenance=AgxaiProvenanceRecorder(runtime), strict_provenance=True)
+        request = ParseRequest(
+            parser=ApplicationLogParser(), source=LOG, context=ParseContext(source_id="verify.log")
+        )
+        with runtime.collect_runs() as runs:
+            await engine.parse(request)
+        types = [item.evidence_type for run in runs for item in run.evidence]
+    finally:
+        await runtime.close()
+    report(
+        types.count(PARSE_EVIDENCE_TYPE) == 1 and len(types) == 5,
+        f"agxai recorded {len(types)} evidence items for one parse",
     )
 
 
@@ -168,16 +248,22 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--langchain", action="store_true", help="Require the LangChain extra.")
+    parser.add_argument("--agxai", action="store_true", help="Require the agxai extra.")
     parser.add_argument("--json", action="store_true", help="Print one JSON object to stdout.")
     arguments = parser.parse_args()
     as_json = arguments.json
     langchain = arguments.langchain or installed("langchain-core") is not None
+    agxai = arguments.agxai or installed("agxai") is not None
     if not langchain:
         emit("INFO", 'LangChain checks skipped; install "parsefabric[langchain]" to enable them.')
-    if check_environment(langchain=langchain):
-        checks = [check_parsing, check_mixed_content]
+    if not agxai:
+        emit("INFO", 'agxai checks skipped; install "parsefabric[agxai]" to enable them.')
+    if check_environment(langchain=langchain, agxai=agxai):
+        checks = [check_parsing, check_mixed_content, check_batch_and_provenance]
         if langchain:
             checks.append(check_langchain)
+        if agxai:
+            checks.append(check_agxai)
         for check in checks:
             try:
                 asyncio.run(check())

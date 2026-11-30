@@ -106,7 +106,7 @@ def parse_job(payload: str) -> str:
     except json.JSONDecodeError as error:
         raise ValueError("invalid Spark job JSON") from error
     source, context, parser = _validated_job(job)
-    return dumps_result(run_sync(parser.parse(source, context)))
+    return dumps_result(run_sync(parser.parse(source, context=context)))
 
 
 def _parse_partition(rows: Iterator[tuple[int, str]]) -> Iterator[tuple[int, str]]:

@@ -1,7 +1,7 @@
 # Observability sinks
 
-A sink receives the lifecycle events of parsing, aggregation, partitioning
-and execution. ParseFabric ships sinks that discard events (the default),
+A sink receives the lifecycle events of parsing, aggregation, materializing
+and partitioning. ParseFabric ships sinks that discard events (the default),
 log them with structlog, record OpenTelemetry spans, and fan out to several
 sinks. Write your own to feed metrics, a message queue or another tracing
 system.
@@ -18,18 +18,19 @@ A `LifecycleEvent` has a `name` such as `ParseStarted`, an optional
 `parser_name` and `partition_id`, scalar `attributes` and an `occurred_at`
 timestamp. An exception raised by a sink is logged on the
 `parsefabric.observability` logger and never fails the operation being
-observed. Custom backends and partitioners publish events with
-`ExecutionBackend.emit` or `parsefabric.observability.publish`, which apply
-the same rule.
+observed. Custom partitioners and pipelines publish events with
+`parsefabric.observability.publish(sink, event=...)`, which applies the same
+rule.
 
-Pass a sink to `ParseEngine`, to backends as `sink=`, and to
-`LinePartitioner(sink=)`:
+Pass a sink to `ParseEngine(sink=)` and to `LinePartitioner(sink=)`.
+Execution backends emit no events: the engine reports every parse, whichever
+backend runs it.
 
 ```python
 import asyncio
 from collections import Counter
 
-from parsefabric import ParseEngine
+from parsefabric import BatchParseRequest, ParseEngine, ParseInput
 from parsefabric.builtins import ApplicationLogParser
 from parsefabric.observability import (
     CompositeObservabilitySink,
@@ -54,10 +55,12 @@ async def main() -> None:
     await check_observability_sink(CountingSink())
     counting = CountingSink()
     sink = CompositeObservabilitySink([counting, OpenTelemetryObservabilitySink()])
-    engine = ParseEngine(sink)
-    inputs = ["db timeout", "all good", b"\xff"]
-    async for _ in engine.parse_iter(ApplicationLogParser(), inputs, continue_on_error=True):
-        pass
+    engine = ParseEngine(sink=sink)
+    inputs = [ParseInput(source) for source in ("db timeout", "all good", b"\xff")]
+    request = BatchParseRequest(
+        parser=ApplicationLogParser(), inputs=inputs, continue_on_error=True
+    )
+    await engine.parse_batch(request)
     await sink.close()
     print(dict(sorted(counting.counts.items())))
 

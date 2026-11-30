@@ -63,7 +63,7 @@ async def main() -> None:
     stored = await engine.serialize(counts)
     print(stored)
     print(await engine.deserialize(stored) == counts)
-    await check_codec(CountCodec(), counts)
+    await check_codec(CountCodec(), aggregates=counts)
 
 
 asyncio.run(main())
@@ -74,7 +74,7 @@ asyncio.run(main())
 True
 ```
 
-`check_codec(codec, aggregates)` checks that encoding is deterministic and
+`check_codec(codec, aggregates=...)` checks that encoding is deterministic and
 that decoding the text, or its UTF-8 bytes, returns equal aggregates.
 Compress or encrypt stored documents around the codec, in the code that
 writes them to storage.
@@ -94,7 +94,7 @@ and leaves the strict checks to `StrictJSONCodec`:
 import asyncio
 from typing import Any
 
-from parsefabric import ParseEngine
+from parsefabric import ParseEngine, ParseRequest
 from parsefabric.builtins import JSONParser
 from parsefabric.codecs import StrictJSONCodec
 from parsefabric.testing import check_json_codec
@@ -111,7 +111,8 @@ class CommentedJSONCodec(StrictJSONCodec):
 async def main() -> None:
     await check_json_codec(CommentedJSONCodec())
     config = '{\n  // seconds before a retry\n  "retry_after": 30\n}'
-    result = await ParseEngine().parse(JSONParser(codec=CommentedJSONCodec()), config)
+    parser = JSONParser(codec=CommentedJSONCodec())
+    result = await ParseEngine().parse(ParseRequest(parser=parser, source=config))
     print([event.attributes for event in result.events])
 
 

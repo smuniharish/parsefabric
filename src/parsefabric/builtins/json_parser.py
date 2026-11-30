@@ -72,6 +72,7 @@ class JSONParser(Parser):
     async def parse(
         self,
         source: object,
+        *,
         context: ParseContext | None = None,
     ) -> ParseResult:
         """Parse JSON text, UTF-8 bytes, or an already-decoded JSON value.

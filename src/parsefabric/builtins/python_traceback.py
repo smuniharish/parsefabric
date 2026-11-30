@@ -48,6 +48,7 @@ class PythonTracebackParser(Parser):
     async def parse(
         self,
         source: object,
+        *,
         context: ParseContext | None = None,
     ) -> ParseResult:
         """Parse one traceback.

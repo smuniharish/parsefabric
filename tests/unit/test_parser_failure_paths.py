@@ -22,8 +22,9 @@ from parsefabric.errors import (
     ParseError,
     SerializationError,
 )
-from parsefabric.parser import AsyncParser, DeterministicParser, SemanticParser
+from parsefabric.parser import DeterministicParser, SemanticParser
 from parsefabric.patterns import ExactPattern, RegexPattern
+from parsefabric.requests import AggregateRequest, BatchParseRequest, MergeRequest, ParseInput
 from parsefabric.serialization import dumps_result, iter_ndjson, loads_result
 from tests.support.parsers import StatefulSequenceParser
 
@@ -214,16 +215,11 @@ def test_deterministic_patterns_reject_duplicates_and_missing_removal() -> None:
     assert RegexPattern("x", "x").match(object()) is None
 
 
-def test_async_and_semantic_names_must_be_nonempty() -> None:
-    class Async(AsyncParser):
-        async def parse(self, source: object, context: ParseContext | None = None) -> ParseResult:
-            return ParseResult()
-
-    with pytest.raises(ValueError):
-        Async(name="")
-
+def test_semantic_names_must_be_nonempty() -> None:
     class Semantic(SemanticParser):
-        async def parse(self, source: object, context: ParseContext | None = None) -> ParseResult:
+        async def parse(
+            self, source: object, *, context: ParseContext | None = None
+        ) -> ParseResult:
             return ParseResult()
 
     with pytest.raises(ValueError):
@@ -234,37 +230,48 @@ def test_async_and_semantic_names_must_be_nonempty() -> None:
     assert Semantic(name="semantic").model is None
 
 
-async def test_engine_async_iter_many_continue_on_error_and_merge_errors() -> None:
+async def test_engine_stream_batch_continue_on_error_and_merge_errors() -> None:
     engine, parser = ParseEngine(), ApplicationLogParser()
 
-    async def sources() -> AsyncIterator[object]:
-        yield "timeout"
-        yield 1
+    async def sources() -> AsyncIterator[ParseInput]:
+        yield ParseInput("timeout")
+        yield ParseInput(1)
 
-    streamed = [
-        result async for result in engine.parse_iter(parser, sources(), continue_on_error=True)
-    ]
+    def request() -> BatchParseRequest:
+        return BatchParseRequest(parser=parser, inputs=sources(), continue_on_error=True)
+
+    streamed = [result async for result in engine.parse_stream(request())]
     assert len(streamed) == 2
     assert streamed[1].errors[0].error_type == "TypeError"
-    assert await engine.parse_many(parser, sources(), continue_on_error=True) == tuple(streamed)
-    assert await engine.parse_many(parser, ["timeout"]) == (streamed[0],)
-    aggregates = await engine.aggregate(parser, streamed[0].events)
-    assert await engine.merge_aggregates(parser, aggregates) == aggregates
+    assert streamed[1].errors[0].input_index == 1
+    assert await engine.parse_batch(request()) == tuple(streamed)
+    single = BatchParseRequest(parser=parser, inputs=[ParseInput("timeout")])
+    assert await engine.parse_batch(single) == (streamed[0],)
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=streamed[0].events))
+    assert (
+        await engine.merge_aggregates(MergeRequest(parser=parser, aggregates=aggregates))
+        == aggregates
+    )
     with pytest.raises(CapabilityError, match="checksummed"):
-        await engine.merge_aggregates(parser, [*aggregates, *aggregates])
+        await engine.merge_aggregates(
+            MergeRequest(parser=parser, aggregates=[*aggregates, *aggregates])
+        )
 
 
-async def test_direct_parse_cancellation_is_not_converted_into_issue() -> None:
+async def test_batch_parse_cancellation_is_not_converted_into_issue() -> None:
     entered = asyncio.Event()
 
-    class Blocking(AsyncParser):
-        async def parse(self, source: object, context: ParseContext | None = None) -> ParseResult:
+    class Blocking(SemanticParser):
+        async def parse(
+            self, source: object, *, context: ParseContext | None = None
+        ) -> ParseResult:
             entered.set()
             await asyncio.Event().wait()
             return ParseResult()
 
     parser = Blocking(name="blocked")
-    task = asyncio.create_task(ParseEngine().parse(parser, "", continue_on_error=True))
+    request = BatchParseRequest(parser=parser, inputs=[ParseInput("")], continue_on_error=True)
+    task = asyncio.create_task(ParseEngine().parse_batch(request))
     try:
         async with asyncio.timeout(5):
             await entered.wait()

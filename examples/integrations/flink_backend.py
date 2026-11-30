@@ -93,7 +93,7 @@ def parse_record(payload: str) -> str:
         raise ValueError("oversized Flink job")
     job = _decode(payload)
     index, source, context, parser_name = _validate_job(job)
-    result = dumps_result(run_sync(_PARSERS[parser_name]().parse(source, context)))
+    result = dumps_result(run_sync(_PARSERS[parser_name]().parse(source, context=context)))
     if len(result.encode("utf-8")) > MAX_RESULT_BYTES:
         raise ValueError("oversized Flink result")
     return json.dumps({"index": index, "result": result}, ensure_ascii=False)

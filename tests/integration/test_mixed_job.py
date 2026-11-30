@@ -5,7 +5,7 @@ from parsefabric.serialization import dumps_result, loads_result
 
 async def test_shared_runtime_fixture_preserves_mixed_result_and_evidence() -> None:
     result = await mixed_parser().parse(
-        MIXED_SOURCE, ParseContext(source_id="mixed.txt", correlation_id="trace-1")
+        MIXED_SOURCE, context=ParseContext(source_id="mixed.txt", correlation_id="trace-1")
     )
     assert [event.event_type for event in result.events] == [
         "timeout",

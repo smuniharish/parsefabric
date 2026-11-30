@@ -26,6 +26,7 @@ from parsefabric.compression import measure_compression
 from parsefabric.engine import ParseEngine
 from parsefabric.models import ParseContext, ParseResult
 from parsefabric.patterns import RegexPattern
+from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
 
 if TYPE_CHECKING:
     from parsefabric.aggregation import EvidenceAggregate
@@ -112,7 +113,9 @@ async def parse_file(
 ) -> tuple[MixedContentParser, ParseResult, str]:
     source = (_DATA / filename).read_text(encoding="utf-8")
     parser = make_parser(timestamped=timestamped, custom_log_format=custom_log_format)
-    result = await ParseEngine().parse(parser, source, ParseContext(source_id=filename))
+    result = await ParseEngine().parse(
+        ParseRequest(parser=parser, source=source, context=ParseContext(source_id=filename))
+    )
     return parser, result, source
 
 
@@ -121,7 +124,7 @@ async def report(filename: str, *, timestamped: bool, custom_log_format: bool = 
         filename, timestamped=timestamped, custom_log_format=custom_log_format
     )
     engine = ParseEngine()
-    documents = await engine.aggregate(parser, result.events)
+    documents = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     print(filename, "lines:", len(source.splitlines()), "events:", len(result.events))
     print(
         "parsers:",
@@ -133,9 +136,11 @@ async def report(filename: str, *, timestamped: bool, custom_log_format: bool = 
     )
     print("aggregates:", len(documents))
     print_groups(documents)
-    metrics = await measure_compression(source, await engine.serialize(documents))
+    metrics = await measure_compression(source, output=await engine.serialize(documents))
     print("bytes:", metrics.input_bytes, "->", metrics.output_bytes)
-    restored = await engine.materialize(parser, source, documents)
+    restored = await engine.materialize(
+        MaterializeRequest(parser=parser, source=source, aggregates=documents)
+    )
     print("lossless:", restored == result.events)
     sql_events = tuple(
         event for event in result.events if event.evidence.parser_name == "sql-statements"
@@ -177,7 +182,9 @@ async def report(filename: str, *, timestamped: bool, custom_log_format: bool = 
     )
 
     # A child parser aggregates only its own events.
-    sql_documents = await engine.aggregate(SQLStatementParser(), sql_events)
+    sql_documents = await engine.aggregate(
+        AggregateRequest(parser=SQLStatementParser(), events=sql_events)
+    )
     print("custom SQL aggregator:")
     print_groups(sql_documents)
     print()

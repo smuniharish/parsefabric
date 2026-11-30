@@ -14,7 +14,7 @@ Subclass `Aggregator[YourAggregate]` and implement:
 | `async merge(partials)` | Combine aggregates, from an iterable or an async iterable; merging a complete set returns it unchanged |
 | `lossless` | `True` only if `materialize` rebuilds every original event; defaults to `False` |
 | `requires_source` | `True` if `materialize` needs the events of a fresh parse; defaults to `False` |
-| `async materialize(aggregates, events)` | Rebuild the original events; lossy aggregators keep the default, which raises `CapabilityError` |
+| `async materialize(aggregates, *, events=None)` | Rebuild the original events; lossy aggregators keep the default, which raises `CapabilityError` |
 
 Aggregates are `Aggregate` subclasses: frozen dataclasses with an
 `event_type`, a positive `count` and an optional time range. Use
@@ -30,7 +30,13 @@ it, so keep aggregators free of per-run state:
 import asyncio
 from collections.abc import AsyncIterable, Iterable
 
-from parsefabric import ParseEngine, ParsedEvent
+from parsefabric import (
+    AggregateRequest,
+    MergeRequest,
+    ParsedEvent,
+    ParseEngine,
+    ParseRequest,
+)
 from parsefabric.aggregation import Aggregate, Aggregator, CountAggregate
 from parsefabric.parser import DeterministicParser
 from parsefabric.patterns import RegexPattern
@@ -84,15 +90,17 @@ async def main() -> None:
         name="levels",
     )
     engine = ParseEngine()
-    first = await engine.parse(parser, "ERROR disk full\nWARN slow\nERROR disk full\n")
-    second = await engine.parse(parser, "WARN slow\n")
-    await check_aggregator(parser.aggregator, first.events)
+    first = await engine.parse(
+        ParseRequest(parser=parser, source="ERROR disk full\nWARN slow\nERROR disk full\n")
+    )
+    second = await engine.parse(ParseRequest(parser=parser, source="WARN slow\n"))
+    await check_aggregator(parser.aggregator, events=first.events)
 
     partials = [
-        *await engine.aggregate(parser, first.events),
-        *await engine.aggregate(parser, second.events),
+        *await engine.aggregate(AggregateRequest(parser=parser, events=first.events)),
+        *await engine.aggregate(AggregateRequest(parser=parser, events=second.events)),
     ]
-    for total in await engine.merge_aggregates(parser, partials):
+    for total in await engine.merge_aggregates(MergeRequest(parser=parser, aggregates=partials)):
         print(total.key_attributes["severity"], total.count)
 
 
@@ -104,7 +112,7 @@ ERROR 2
 WARNING 2
 ```
 
-`check_aggregator(aggregator, events)` checks that aggregating a list and an
+`check_aggregator(aggregator, events=...)` checks that aggregating a list and an
 async stream agree, that merging a complete set returns it unchanged, and,
 for a lossless aggregator, that `materialize` rebuilds exactly the events.
 

@@ -11,7 +11,10 @@
     {"query": "expose a parsefabric parser as a LangChain tool for our agent", "should_trigger": true, "split": "validation"},
     {"query": "parse df -h output into structured records with evidence", "should_trigger": true, "split": "validation"},
     {"query": "ParseEngine.parse returns a coroutine instead of a result", "should_trigger": true, "split": "validation"},
+    {"query": "parse a batch of log lines with parse_batch and keep going when one input fails", "should_trigger": true, "split": "validation"},
+    {"query": "record every parsefabric parse as agxai evidence with lineage to the source file", "should_trigger": true, "split": "train"},
     {"query": "write a parsefabric Parser subclass for our binary audit format", "should_trigger": false, "split": "train"},
+    {"query": "implement a parsefabric ProvenanceRecorder subclass that writes records to Kafka", "should_trigger": false, "split": "train"},
     {"query": "implement an ExecutionBackend for Ray so parsefabric can use our cluster", "should_trigger": false, "split": "train"},
     {"query": "my custom AggregateCodec fails check_codec, help", "should_trigger": false, "split": "train"},
     {"query": "ship application logs from Kubernetes to Elasticsearch", "should_trigger": false, "split": "train"},
@@ -20,6 +23,7 @@
     {"query": "build a full-text search UI over our logs", "should_trigger": false, "split": "validation"},
     {"query": "create a parsefabric ObservabilitySink that publishes to Kafka", "should_trigger": false, "split": "validation"},
     {"query": "configure logrotate to compress logs daily", "should_trigger": false, "split": "validation"},
-    {"query": "add a ParserRegistry backed by PostgreSQL", "should_trigger": false, "split": "validation"}
+    {"query": "add a ParserRegistry backed by PostgreSQL", "should_trigger": false, "split": "validation"},
+    {"query": "tune Logstash grok filters for apache access logs", "should_trigger": false, "split": "validation"}
   ]
 }

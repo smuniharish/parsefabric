@@ -79,7 +79,9 @@ class ParagraphPartitioner(Partitioner):
 async def main() -> None:
     lines = ["db timeout", "db retry", "", "cache miss", "", "disk full"]
     capabilities = ApplicationLogParser().capabilities
-    partitions = await check_partitioner(ParagraphPartitioner(), lines, capabilities=capabilities)
+    partitions = await check_partitioner(
+        ParagraphPartitioner(), lines=lines, capabilities=capabilities
+    )
     for partition in partitions:
         print(partition.partition_id, partition.start_line, partition.start_offset)
 
@@ -93,7 +95,7 @@ asyncio.run(main())
 2 6 33
 ```
 
-`check_partitioner(partitioner, lines, capabilities=...)` checks the order,
+`check_partitioner(partitioner, lines=..., capabilities=...)` checks the order,
 identifiers, source identifier and contiguity of the partitions, and that a
 list and an async stream of the same records partition identically.
 

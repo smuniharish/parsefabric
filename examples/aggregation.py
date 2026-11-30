@@ -6,7 +6,14 @@ Run: python examples/aggregation.py
 import asyncio
 from pathlib import Path
 
-from parsefabric import ParseContext, ParseEngine, measure_compression
+from parsefabric import (
+    AggregateRequest,
+    MaterializeRequest,
+    ParseContext,
+    ParseEngine,
+    ParseRequest,
+    measure_compression,
+)
 from parsefabric.aggregation import EventAggregator
 from parsefabric.builtins import TimestampedLogParser
 
@@ -31,10 +38,10 @@ async def main() -> None:
     parser = TimestampedLogParser()
     engine = ParseEngine()
     context = ParseContext(source_id=SOURCE.name)
-    result = await engine.parse(parser, source, context)
+    result = await engine.parse(ParseRequest(parser=parser, source=source, context=context))
     print(f"{len(result.events)} events from {SOURCE.name}")
 
-    aggregates = await engine.aggregate(parser, result.events)
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     for aggregate in aggregates:
         print(f"aggregate {aggregate.event_type!r}: {aggregate.count} events")
         for group in aggregate.groups:
@@ -46,16 +53,22 @@ async def main() -> None:
 
     stored = await engine.serialize(aggregates)
     restored = await engine.deserialize(stored)
-    events = await engine.materialize(parser, source, restored, context)
+    events = await engine.materialize(
+        MaterializeRequest(parser=parser, source=source, aggregates=restored, context=context)
+    )
     print("round trip exact:", restored == aggregates and events == result.events)
 
     counts = await EventAggregator(group_by=("level",)).aggregate(result.events)
     print("lossy counts:", {c.key_attributes["level"]: c.count for c in counts})
 
     incident = bursty_log(minutes=20)
-    burst = await engine.parse(parser, incident, ParseContext(source_id="incident"))
-    compact = await engine.serialize(await engine.aggregate(parser, burst.events))
-    metrics = await measure_compression(incident, compact)
+    burst = await engine.parse(
+        ParseRequest(parser=parser, source=incident, context=ParseContext(source_id="incident"))
+    )
+    compact = await engine.serialize(
+        await engine.aggregate(AggregateRequest(parser=parser, events=burst.events))
+    )
+    metrics = await measure_compression(incident, output=compact)
     print(
         f"{len(burst.events)} bursty lines: stored {metrics.output_bytes} of "
         f"{metrics.input_bytes} bytes ({metrics.reduction_percent:.0f}% smaller, "

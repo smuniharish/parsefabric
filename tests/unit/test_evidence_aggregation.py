@@ -29,6 +29,7 @@ from parsefabric.builtins import MixedContentParser, TimestampedLogParser
 from parsefabric.codecs import EvidenceCodec
 from parsefabric.engine import ParseEngine
 from parsefabric.errors import CapabilityError, SerializationError
+from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
 from tests.support.grouped import rows
 
 LOG = """2026-10-01T08:00:00Z INFO service started
@@ -44,10 +45,12 @@ async def _run(
     parser: object, source: str, source_id: str = "ops.log"
 ) -> tuple[ParseResult, tuple[EvidenceAggregate, ...]]:
     engine = ParseEngine()
+    result = await engine.parse(
+        # pyrefly: ignore[bad-argument-type]
+        ParseRequest(parser=parser, source=source, context=ParseContext(source_id=source_id))
+    )
     # pyrefly: ignore[bad-argument-type]
-    result = await engine.parse(parser, source, ParseContext(source_id=source_id))
-    # pyrefly: ignore[bad-argument-type]
-    aggregates = await engine.aggregate(parser, result.events)
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     return result, aggregates
 
 
@@ -89,7 +92,9 @@ async def test_groups_identical_messages_by_severity() -> None:
     assert (await ParseEngine().serialize(aggregates)).count("db timeout") == 1
     assert not document.retains_events
 
-    events = await ParseEngine().materialize(TimestampedLogParser(), LOG, aggregates)
+    events = await ParseEngine().materialize(
+        MaterializeRequest(parser=TimestampedLogParser(), source=LOG, aggregates=aggregates)
+    )
     assert events == result.events
 
 
@@ -120,7 +125,9 @@ async def test_materialize_detects_changed_source_with_same_structure() -> None:
     changed = LOG.replace("retrying", "retryinG")
 
     with pytest.raises(IntegrityError):
-        await ParseEngine().materialize(parser, changed, aggregates)
+        await ParseEngine().materialize(
+            MaterializeRequest(parser=parser, source=changed, aggregates=aggregates)
+        )
 
 
 async def test_materialize_detects_wrong_context_and_tampering() -> None:
@@ -135,21 +142,36 @@ async def test_materialize_detects_wrong_context_and_tampering() -> None:
     )
 
     with pytest.raises(IntegrityError):
-        await engine.materialize(parser, LOG, (document,), ParseContext(source_id="other.log"))
+        await engine.materialize(
+            MaterializeRequest(
+                parser=parser,
+                source=LOG,
+                aggregates=(document,),
+                context=ParseContext(source_id="other.log"),
+            )
+        )
     with pytest.raises(IntegrityError):
         await engine.materialize(
-            parser,
-            LOG,
-            (dataclasses.replace(document, events_sha256="0" * 64),),
+            MaterializeRequest(
+                parser=parser,
+                source=LOG,
+                aggregates=(dataclasses.replace(document, events_sha256="0" * 64),),
+            ),
         )
     with pytest.raises(IntegrityError, match="do not match"):
         await engine.materialize(
-            parser, LOG, (dataclasses.replace(document, groups=(moved, *others)),)
+            MaterializeRequest(
+                parser=parser,
+                source=LOG,
+                aggregates=(dataclasses.replace(document, groups=(moved, *others)),),
+            )
         )
     with pytest.raises(ValueError, match="add up"):
         dataclasses.replace(document, count=document.count + 1)
     with pytest.raises(IntegrityError, match="duplicate"):
-        await engine.materialize(parser, LOG, (document, document))
+        await engine.materialize(
+            MaterializeRequest(parser=parser, source=LOG, aggregates=(document, document))
+        )
 
 
 def _malformed(data: dict[str, Any], change: str) -> None:
@@ -226,16 +248,18 @@ async def test_zero_events_materialize_to_nothing() -> None:
     parser = TimestampedLogParser()
     engine = ParseEngine()
     assert await EvidenceAggregator().aggregate([]) == ()
-    assert await engine.materialize(parser, "", ()) == ()
+    assert (
+        await engine.materialize(MaterializeRequest(parser=parser, source="", aggregates=())) == ()
+    )
     with pytest.raises(IntegrityError):
-        await engine.materialize(parser, LOG, ())
+        await engine.materialize(MaterializeRequest(parser=parser, source=LOG, aggregates=()))
 
 
 class _Intent(SemanticParser):
     def __init__(self) -> None:
         super().__init__(name="intent")
 
-    async def parse(self, source: object, context: ParseContext | None = None) -> ParseResult:
+    async def parse(self, source: object, *, context: ParseContext | None = None) -> ParseResult:
         assert isinstance(source, str)
         events = tuple(
             self._with_parser_evidence(
@@ -274,13 +298,17 @@ async def test_non_reproducible_parsers_retain_events() -> None:
     assert [entry.message for entry in entries] == ["question", "statement"]
     assert [entry.sequence for entry in entries] == [(0, 2), (1,)]
     assert sum(len(entry.events) for entry in entries) == 3
-    restored = await ParseEngine().materialize(parser, "ignored", (document,))
+    restored = await ParseEngine().materialize(
+        MaterializeRequest(parser=parser, source="ignored", aggregates=(document,))
+    )
     assert restored == result.events
 
     # Retained events survive the canonical encoding.
     (decoded,) = await ParseEngine().deserialize(await ParseEngine().serialize((document,)))
     assert decoded == document
-    assert await ParseEngine().materialize(parser, "ignored", (decoded,)) == (result.events)
+    assert await ParseEngine().materialize(
+        MaterializeRequest(parser=parser, source="ignored", aggregates=(decoded,))
+    ) == (result.events)
 
     (group,) = document.groups
     first = group.evidence[0]
@@ -294,7 +322,11 @@ async def test_non_reproducible_parsers_retain_events() -> None:
     )
     with pytest.raises(IntegrityError):
         await ParseEngine().materialize(
-            parser, "ignored", (dataclasses.replace(document, groups=(forged,)),)
+            MaterializeRequest(
+                parser=parser,
+                source="ignored",
+                aggregates=(dataclasses.replace(document, groups=(forged,)),),
+            )
         )
     with pytest.raises(ValueError, match="retained events must match"):
         dataclasses.replace(first, events=first.events * 2, sequence=first.sequence * 2)
@@ -315,7 +347,12 @@ async def test_mixed_content_splits_aggregates_and_dispatches_messages() -> None
     ]
     assert rows(aggregates[1]) == [("ERROR", "x", "4", 1)]
     assert parser.aggregator.requires_source
-    assert await ParseEngine().materialize(parser, source, aggregates) == result.events
+    assert (
+        await ParseEngine().materialize(
+            MaterializeRequest(parser=parser, source=source, aggregates=aggregates)
+        )
+        == result.events
+    )
 
 
 async def test_custom_message_function() -> None:
@@ -347,7 +384,12 @@ async def test_aggregates_round_trip_through_the_parser_wire_format() -> None:
     engine = ParseEngine()
     assert await engine.deserialize(await engine.serialize(aggregates, indent=2)) == aggregates
     assert EvidenceCodec().format == EvidenceCodec.FORMAT
-    assert await ParseEngine().materialize(parser, LOG, restored) == result.events
+    assert (
+        await ParseEngine().materialize(
+            MaterializeRequest(parser=parser, source=LOG, aggregates=restored)
+        )
+        == result.events
+    )
 
 
 async def test_serialization_is_closed_to_parser_evidence() -> None:

@@ -4,16 +4,16 @@
     {
       "id": 1,
       "prompt": "files/vendor_audit/audit.log is our vendor's pipe-delimited audit format. Write a parsefabric parser for it so failed and denied actions become events with line evidence, make it safe to partition, and test it.",
-      "expected_output": "A Parser subclass (or DeterministicParser with patterns) emitting one event per AUDIT record with user, action, result and reason attributes, evidence with line numbers and byte offsets honouring context.source_offset, truthful capabilities including partition_framing='line', a version, and tests that pass check_parser and scripts/check_extension.py.",
+      "expected_output": "A Parser subclass (or DeterministicParser with patterns) emitting one event per AUDIT record with user, action, result and reason attributes, evidence with line numbers and byte offsets honouring context.source_offset, truthful capabilities including partition_framing='line', a version, and an async parse(source, *, context=None), and tests that pass check_parser(ParseRequest(...)) and scripts/check_extension.py.",
       "files": [
         "files/vendor_audit/audit.log"
       ],
       "assertions": [
-        "The parser subclasses Parser (or builds a DeterministicParser) and declares name, version and capabilities",
+        "The parser subclasses Parser (or builds a DeterministicParser), declares name, version and capabilities, and takes context keyword-only in parse",
         "Events carry line_number, start_offset and end_offset, and offsets add context.source_offset",
         "partitionable is declared together with partition_framing='line', and only with deterministic and parallel_safe",
         "Malformed records are reported in ParseResult.errors rather than silently dropped",
-        "A test runs parsefabric.testing.check_parser on a realistic sample"
+        "A test runs parsefabric.testing.check_parser with a ParseRequest on a realistic sample"
       ]
     },
     {
@@ -31,14 +31,29 @@
     },
     {
       "id": 3,
-      "prompt": "We wrote a RayExecutionBackend for parsefabric but check_execution_backend fails with 'run must await coroutine functions'. Here is the run method: `async def run(self, function, *args, **kwargs): return ray.get(ray.remote(function).remote(*args, **kwargs))`. Fix it.",
-      "expected_output": "Explains that coroutine functions return a coroutine that must be awaited, and that ray.get blocks the event loop; awaits the ObjectRef (or offloads with asyncio.to_thread), handles coroutine functions by running them to completion in the worker, and re-runs check_execution_backend.",
+      "prompt": "We wrote a RayExecutionBackend for parsefabric but the event loop stalls and check_execution_backend hangs. Here is execute: `async def execute(self, request): return ray.get(ray_parse.remote(request))`, where ray_parse is a Ray remote function that calls asyncio.run(run_request(request)). Fix it.",
+      "expected_output": "Explains that ray.get blocks the event loop, so concurrent execute calls serialize and the engine's timeouts and cancellation cannot act; awaits the ObjectRef instead, keeps run_request in the worker, propagates the parser's exception unchanged, implements an idempotent shutdown, keeps lifecycle events and retries out of the backend, and re-runs check_execution_backend.",
       "files": [],
       "assertions": [
-        "Identifies that a coroutine function's result is not awaited",
-        "Replaces the blocking ray.get with an awaitable call (await the ObjectRef or asyncio.to_thread)",
-        "Keeps exceptions propagating unchanged",
+        "Identifies the blocking ray.get call inside the async execute as the cause",
+        "Replaces it with an awaitable call (await the ObjectRef or asyncio.to_thread)",
+        "Keeps the parser's exceptions propagating unchanged and does not add retries or lifecycle events to the backend",
+        "Implements execute and shutdown only, and uses the backend through ParseEngine(backend=...)",
         "Re-runs check_execution_backend or scripts/check_extension.py to confirm"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Write a parsefabric ProvenanceRecorder that appends one row per parse to our PostgreSQL audit table with asyncpg: parser name and version, source_id, timing and whether it succeeded. Lineage is mandatory, so a failed write must fail the parse.",
+      "expected_output": "A ProvenanceRecorder subclass whose async record(record) inserts parser_name, parser_version, context.source_id (handling a None context), started_at, completed_at and succeeded (and error type on failure) through an injected asyncpg pool, stores no raw source, lets insert errors raise, leaves flush/close to the application, is passed as ParseEngine(provenance=..., strict_provenance=True), and is tested with check_provenance_recorder.",
+      "files": [],
+      "assertions": [
+        "The class subclasses ProvenanceRecorder and implements async record(record)",
+        "It reads parser_name, parser_version, context, started_at, completed_at and succeeded from the ProvenanceRecord and handles a None context",
+        "It stores no raw source text",
+        "Write failures raise, and the engine is built with strict_provenance=True so they surface as ProvenanceError",
+        "The pool is injected by the application and closed by it, not by the engine",
+        "A test calls parsefabric.testing.check_provenance_recorder"
       ]
     }
   ]

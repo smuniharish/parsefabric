@@ -45,8 +45,9 @@ original events on demand.
 
     ---
 
-    Stream inputs with bounded concurrency, run work in threads, processes or
-    your own cluster, and split large documents into independent partitions.
+    Stream inputs with bounded concurrency and timeouts, run every parse on
+    the event loop, threads, processes or your own cluster, and split large
+    documents into independent partitions.
 
 -   :material-chart-timeline-variant:{ .lg .middle } **Observable and checkable**
 
@@ -54,6 +55,13 @@ original events on demand.
 
     Send lifecycle events to OpenTelemetry or structlog, and summarize
     evidence with a language model whose every claim is checked.
+
+-   :material-source-branch:{ .lg .middle } **Provenance**
+
+    ---
+
+    Record which parser produced which events from which source, in your own
+    recorder or as [agxai](integrations/agxai.md) evidence and lineage.
 
 </div>
 
@@ -80,10 +88,10 @@ line and byte span, and each names the pattern that matched.
 ## How it fits together
 
 <figure class="diagram" markdown="span">
-  ![Inputs and parsers feed the parse engine or partitioned execution backends, which produce parse results; results become lossless evidence aggregates that can be serialized, materialized or summarized.](assets/diagrams/architecture.png){ width="600" }
-  <figcaption>Parsers run through the engine, or partition by partition on
-  execution backends. Both produce the same events, which aggregate into
-  lossless evidence.</figcaption>
+  ![Parse requests go to the parse engine, which hands each one to backend.execute on an asyncio, thread, process, executor or cluster backend; results become lossless evidence aggregates that can be serialized, materialized or summarized; lifecycle events go to observability sinks and provenance records to an optional recorder.](assets/diagrams/architecture.png){ width="724" }
+  <figcaption>The engine takes one request per operation and hands every
+  parse to its execution backend. Results aggregate into lossless
+  evidence.</figcaption>
 </figure>
 
 ## Downloads

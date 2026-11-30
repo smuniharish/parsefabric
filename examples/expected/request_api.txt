@@ -1,0 +1,17 @@
+parse: ['timeout', 'error', 'warning']
+batch: api.log    ['timeout', 'error', 'warning']
+batch: worker.log ['timeout', 'error', 'connection_failure', 'error']
+batch: batch.log  ['warning']
+stream: 8 events from 4 inputs
+continue_on_error: input 1 failed with TypeError
+continue_on_error: results 3
+timeout: parse cancelled after 0.05s
+timeout in batch: ['TimeoutError', 'TimeoutError']
+merged: api.log    'timeout' x1
+merged: api.log    'error' x1
+merged: api.log    'warning' x1
+merged: worker.log 'timeout' x1
+merged: worker.log 'error' x2
+merged: worker.log 'connection_failure' x1
+merged: batch.log  'warning' x1
+materialize exact: True

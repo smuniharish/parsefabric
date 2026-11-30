@@ -31,10 +31,13 @@ python -c "import parsefabric; print(parsefabric.__version__)"
 | Extra | Installs | Use it for |
 | --- | --- | --- |
 | `langchain` | `langchain-core` | [LangChain and LangGraph](../integrations/langchain.md): LangChain models for evidence summaries, parsers as agent tools and graph nodes |
+| `agxai` | `agxai` | [agxai provenance](../integrations/agxai.md): record every parse as agxai evidence and lineage with `AgxaiProvenanceRecorder` |
 | `all` | Every extra | Everything above |
 
 ```bash
 pip install "parsefabric[langchain]"
+pip install "parsefabric[agxai]"
+pip install "parsefabric[all]"
 ```
 
 [Evidence summaries](../guide/summaries.md) need no extra: they accept any
@@ -53,9 +56,10 @@ LangGraph yourself when you build graphs; the extra only needs
 | `pydantic` | Structured claims in `EvidenceSummarizer` |
 | `typing-extensions` | Typing support used by the package |
 | `langchain-core` | Only with the `langchain` extra: the LangChain and LangGraph adapters |
+| `agxai` | Only with the `agxai` extra: the provenance adapter |
 
-ParseFabric never configures logging, telemetry export or a model provider
-for you; your application decides where data goes.
+ParseFabric never configures logging, telemetry export, a model provider or
+a provenance store for you; your application decides where data goes.
 
 ## Export telemetry
 

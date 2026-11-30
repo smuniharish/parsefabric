@@ -48,7 +48,7 @@ class CommandOutputBackend(ABC):
         """
 
     @abstractmethod
-    async def parse(self, command: str, text: str) -> object:
+    async def parse(self, *, command: str, text: str) -> object:
         """Parse the output of ``command``.
 
         Returns:
@@ -83,7 +83,7 @@ class JcBackend(CommandOutputBackend):
             raise ValueError(f"{command!r} is a streaming jc parser; use {command[:-2]!r}")
 
     @override
-    async def parse(self, command: str, text: str) -> object:
+    async def parse(self, *, command: str, text: str) -> object:
         return await asyncio.to_thread(jc.parse, command, text, quiet=True)
 
 
@@ -171,17 +171,18 @@ class CLIOutputParser(DeterministicParser):
     async def parse(
         self,
         source: object,
+        *,
         context: ParseContext | None = None,
     ) -> ParseResult:
         command = self._command
         if command is None:
-            return await super().parse(source, context)
+            return await super().parse(source, context=context)
         text = source_text(source, "command output parser")
         start = context.source_offset if context and context.source_offset else 0
         end = start + len(text.encode("utf-8"))
         label = f"{self._backend.name} {command!r}"
         try:
-            records = _records(await self._backend.parse(command, text), label)
+            records = _records(await self._backend.parse(command=command, text=text), label)
         except Exception as error:  # backends such as jc raise arbitrary errors on bad input
             event = self._with_parser_evidence(
                 ParsedEvent("unparsed", attributes={"text": text}),

@@ -12,10 +12,12 @@ __all__ = [
     "CapabilityError",
     "ConfigurationError",
     "DuplicateParserError",
+    "ExecutionError",
     "IntegrityError",
     "ParseError",
     "ParseFabricError",
     "ParseIssue",
+    "ProvenanceError",
     "RegistryError",
     "SerializationError",
     "SummaryValidationError",
@@ -56,6 +58,14 @@ class IntegrityError(ParseFabricError, ValueError):
 
 class SummaryValidationError(ParseFabricError, ValueError):
     """An LLM summary did not pass bounded evidence review."""
+
+
+class ExecutionError(ParseFabricError):
+    """An execution backend cannot run a request, for example because it cannot be pickled."""
+
+
+class ProvenanceError(ParseFabricError):
+    """A provenance recorder failed while the engine enforces strict provenance."""
 
 
 _ISSUE_FIELDS = frozenset(("error_type", "message", "source_id", "input_index", "traceback"))

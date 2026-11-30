@@ -15,7 +15,14 @@ import asyncio
 
 import pytest
 
-from parsefabric import IntegrityError, ParseContext, ParseEngine
+from parsefabric import (
+    AggregateRequest,
+    IntegrityError,
+    MaterializeRequest,
+    ParseContext,
+    ParseEngine,
+    ParseRequest,
+)
 from parsefabric.builtins import ApplicationLogParser
 
 SAMPLE = (
@@ -32,8 +39,12 @@ def make_parser() -> ApplicationLogParser:
     return ApplicationLogParser()
 
 
+def parse_request(parser: ApplicationLogParser) -> ParseRequest:
+    return ParseRequest(parser=parser, source=SAMPLE, context=CONTEXT)
+
+
 def test_events_carry_evidence() -> None:
-    result = asyncio.run(ParseEngine().parse(make_parser(), SAMPLE, CONTEXT))
+    result = asyncio.run(ParseEngine().parse(parse_request(make_parser())))
 
     assert not result.errors
     assert {(event.event_type, event.evidence.line_number) for event in result.events} == EXPECTED
@@ -50,10 +61,13 @@ def test_events_carry_evidence() -> None:
 def test_stored_aggregates_rebuild_the_events() -> None:
     async def round_trip() -> None:
         engine, parser = ParseEngine(), make_parser()
-        result = await engine.parse(parser, SAMPLE, CONTEXT)
-        stored = await engine.serialize(await engine.aggregate(parser, result.events))
-        restored = await engine.deserialize(stored)
-        assert await engine.materialize(parser, SAMPLE, restored, CONTEXT) == result.events
+        result = await engine.parse(parse_request(parser))
+        aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
+        restored = await engine.deserialize(await engine.serialize(aggregates))
+        rebuilt = await engine.materialize(
+            MaterializeRequest(parser=parser, source=SAMPLE, aggregates=restored, context=CONTEXT)
+        )
+        assert rebuilt == result.events
 
     asyncio.run(round_trip())
 
@@ -61,10 +75,14 @@ def test_stored_aggregates_rebuild_the_events() -> None:
 def test_a_changed_source_is_rejected() -> None:
     async def tampered() -> None:
         engine, parser = ParseEngine(), make_parser()
-        result = await engine.parse(parser, SAMPLE, CONTEXT)
-        aggregates = await engine.aggregate(parser, result.events)
+        result = await engine.parse(parse_request(parser))
+        aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
         changed = SAMPLE.replace("30s", "31s")
-        await engine.materialize(parser, changed, aggregates, CONTEXT)
+        await engine.materialize(
+            MaterializeRequest(
+                parser=parser, source=changed, aggregates=aggregates, context=CONTEXT
+            )
+        )
 
     with pytest.raises(IntegrityError):
         asyncio.run(tampered())

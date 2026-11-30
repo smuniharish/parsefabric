@@ -5,7 +5,7 @@ Run: python examples/builtin_parsers.py
 
 import asyncio
 
-from parsefabric import ParseContext, ParseEngine
+from parsefabric import ParseContext, ParseEngine, ParseRequest
 from parsefabric.builtins import (
     CLIOutputParser,
     JSONParser,
@@ -38,13 +38,17 @@ OPERATIONS_LOG = """\
 async def main() -> None:
     engine = ParseEngine()
 
-    order = await engine.parse(JSONParser(), '{"order": 1042, "status": "paid", "total": 99.5}')
+    order = await engine.parse(
+        ParseRequest(parser=JSONParser(), source='{"order": 1042, "status": "paid", "total": 99.5}')
+    )
     print("json:", order.events[0].event_type, order.events[0].attributes["value"])
 
-    invalid = await engine.parse(JSONParser(), '{"order": 1042,')
+    invalid = await engine.parse(ParseRequest(parser=JSONParser(), source='{"order": 1042,'))
     print("invalid json:", invalid.events[0].event_type, invalid.errors[0].error_type)
 
-    (failure,) = (await engine.parse(PythonTracebackParser(), TRACEBACK)).events
+    (failure,) = (
+        await engine.parse(ParseRequest(parser=PythonTracebackParser(), source=TRACEBACK))
+    ).events
     frames = failure.attributes["frames"]
     print(
         "traceback:",
@@ -54,7 +58,7 @@ async def main() -> None:
         f"({len(frames) if isinstance(frames, list) else 0} frames)",
     )
 
-    disks = await engine.parse(CLIOutputParser(command="df"), DF_OUTPUT)
+    disks = await engine.parse(ParseRequest(parser=CLIOutputParser(command="df"), source=DF_OUTPUT))
     for event in disks.events:
         print(
             "df:",
@@ -63,7 +67,11 @@ async def main() -> None:
         )
 
     log = await engine.parse(
-        TimestampedLogParser(), OPERATIONS_LOG, ParseContext(source_id="ops.log")
+        ParseRequest(
+            parser=TimestampedLogParser(),
+            source=OPERATIONS_LOG,
+            context=ParseContext(source_id="ops.log"),
+        )
     )
     for event in log.events:
         time = event.timestamp.time().isoformat() if event.timestamp else "-"

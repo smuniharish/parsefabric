@@ -34,7 +34,7 @@ SOURCE = Path(__file__).with_name("data") / "mixed-shop-incident.txt"
 async def summarize_incident(model: LanguageModel, *, max_aggregates: int = 10) -> EvidenceSummary:
     parser = make_parser(timestamped=True)
     source = SOURCE.read_text(encoding="utf-8")
-    result = await parser.parse(source, ParseContext(source_id=SOURCE.name))
+    result = await parser.parse(source, context=ParseContext(source_id=SOURCE.name))
     aggregates = await parser.aggregate(result.events)
     summarizer = EvidenceSummarizer(
         model,

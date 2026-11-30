@@ -135,7 +135,7 @@ async def evaluate(
     rows: list[EvaluationRow] = []
     for name, source in fixtures().items():
         parser = make_parser(timestamped=True)
-        parsed = await parser.parse(source, ParseContext(source_id=name))
+        parsed = await parser.parse(source, context=ParseContext(source_id=name))
         if parsed.errors:
             raise RuntimeError(f"evaluation fixture {name} has parsing errors")
         aggregates = await EvidenceAggregator(reproducible=False).aggregate(parsed.events)

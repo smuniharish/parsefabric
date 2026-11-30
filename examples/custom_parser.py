@@ -5,7 +5,16 @@ Run: python examples/custom_parser.py
 
 import asyncio
 
-from parsefabric import ParseContext, ParsedEvent, ParseEngine, ParseResult
+from parsefabric import (
+    AggregateRequest,
+    BatchParseRequest,
+    MaterializeRequest,
+    ParseContext,
+    ParsedEvent,
+    ParseEngine,
+    ParseInput,
+    ParseResult,
+)
 from parsefabric.aggregation import EvidenceAggregate
 from parsefabric.parser import SemanticParser
 from parsefabric.registry import InMemoryParserRegistry
@@ -27,7 +36,7 @@ class IntentParser(SemanticParser):
     def __init__(self) -> None:
         super().__init__(name="ticket-intent", version="2")
 
-    async def parse(self, source: object, context: ParseContext | None = None) -> ParseResult:
+    async def parse(self, source: object, *, context: ParseContext | None = None) -> ParseResult:
         if not isinstance(source, str):
             raise TypeError("ticket text must be a string")
         label = "question" if source.rstrip().endswith("?") else "report"
@@ -51,17 +60,22 @@ async def main() -> None:
     engine = ParseEngine()
     context = ParseContext(source_id="tickets")
     events = []
-    async for result in engine.parse_iter(parser, TICKETS, context=context):
+    request = BatchParseRequest(
+        parser=parser, inputs=[ParseInput(text, context) for text in TICKETS]
+    )
+    async for result in engine.parse_stream(request):
         events.extend(result.events)
     for event in events:
         print(f"{event.attributes['label']:<9} {event.attributes['text']}")
 
-    (aggregate,) = await engine.aggregate(parser, events)
+    (aggregate,) = await engine.aggregate(AggregateRequest(parser=parser, events=events))
     # Registry lookups return Parser[Aggregate]; this parser aggregates evidence.
     if not isinstance(aggregate, EvidenceAggregate):
         raise TypeError("IntentParser produces evidence aggregates")
     print("aggregate retains events:", aggregate.retains_events)
-    restored = await engine.materialize(parser, None, (aggregate,))
+    restored = await engine.materialize(
+        MaterializeRequest(parser=parser, source=None, aggregates=(aggregate,))
+    )
     print("materialized without the source:", restored == tuple(events))
 
 

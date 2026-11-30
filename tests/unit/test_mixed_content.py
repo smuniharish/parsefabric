@@ -15,6 +15,7 @@ from parsefabric.errors import CapabilityError
 from parsefabric.models import ParseContext
 from parsefabric.partitioning import LinePartitioner
 from parsefabric.patterns import PredicatePattern, RegexPattern
+from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
 from parsefabric.serialization import dumps_result, loads_result
 from tests.support.aio import collect
 from tests.support.grouped import rows
@@ -35,7 +36,9 @@ async def test_synthetic_incident_log_preserves_all_events_and_evidence(
     source = example_data("incident-mixed.log")
     parser = MixedContentParser()
     engine = ParseEngine()
-    result = await engine.parse(parser, source, ParseContext(source_id="incident.txt"))
+    result = await engine.parse(
+        ParseRequest(parser=parser, source=source, context=ParseContext(source_id="incident.txt"))
+    )
     assert len(source.splitlines()) == len(result.events) == 1254
     assert [event.evidence.line_number for event in result.events] == list(range(1, 1255))
     assert result.events[1].attributes == {"text": "request_id=req-4100 route=/v1/api/items"}
@@ -47,7 +50,7 @@ async def test_synthetic_incident_log_preserves_all_events_and_evidence(
     assert result.events[9].evidence.pattern_name == "code_fence"
     assert result.events[-1].evidence.end_offset == len(source.encode("utf-8"))
     assert all(event.evidence.source_id == "incident.txt" for event in result.events)
-    documents = await engine.aggregate(parser, result.events)
+    documents = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     assert {document.event_type for document in documents} == {
         "code",
         "fence",
@@ -61,7 +64,9 @@ async def test_synthetic_incident_log_preserves_all_events_and_evidence(
 async def test_default_mixed_content_preserves_unmatched_text_and_aggregates_events():
     parser = MixedContentParser()
     engine = ParseEngine()
-    result = await engine.parse(parser, "INFO started\nreturn value\nnotes\nanother note")
+    result = await engine.parse(
+        ParseRequest(parser=parser, source="INFO started\nreturn value\nnotes\nanother note")
+    )
     assert [(event.event_type, event.attributes) for event in result.events] == [
         ("log", {"level": "INFO", "message": "started", "text": "INFO started"}),
         ("code", {"language": "python", "text": "return value"}),
@@ -69,7 +74,7 @@ async def test_default_mixed_content_preserves_unmatched_text_and_aggregates_eve
         ("other", {"text": "another note"}),
     ]
     source = "INFO started\nreturn value\nnotes\nanother note"
-    documents = await engine.aggregate(parser, result.events)
+    documents = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     assert _summary(documents, source) == [
         ("log", "1", 1),
         ("code", "2", 1),
@@ -86,7 +91,7 @@ async def test_default_mixed_content_preserves_unmatched_text_and_aggregates_eve
 async def test_mixed_sections_preserve_recurrence_and_references() -> None:
     source = "INFO ready\nINFO ready\n```python\nreturn 42\n```\nINFO ready\nnote"
     parser = MixedContentParser()
-    result = await parser.parse(source, ParseContext(source_id="sample.txt"))
+    result = await parser.parse(source, context=ParseContext(source_id="sample.txt"))
     documents = await parser.aggregate(result.events)
     document = documents[0]
     assert _summary(documents, source) == [
@@ -97,7 +102,12 @@ async def test_mixed_sections_preserve_recurrence_and_references() -> None:
         ("other", "7", 1),
     ]
     restored = await ParseEngine().materialize(
-        parser, source, documents, ParseContext(source_id="sample.txt")
+        MaterializeRequest(
+            parser=parser,
+            source=source,
+            aggregates=documents,
+            context=ParseContext(source_id="sample.txt"),
+        )
     )
     assert restored == result.events
     assert restored[0].attributes["text"] == "INFO ready"
@@ -115,7 +125,7 @@ async def test_mixed_timestamped_logs_share_kind_references_and_round_trip() -> 
     )
     parser = MixedContentParser()
     context = ParseContext(source_id="mixed-logs.txt")
-    result = await parser.parse(source, context)
+    result = await parser.parse(source, context=context)
     (document,) = await parser.aggregate(result.events)
     assert _summary((document,), source) == [
         ("log", "1,2,4", 3),
@@ -124,7 +134,9 @@ async def test_mixed_timestamped_logs_share_kind_references_and_round_trip() -> 
     assert [entry.message for entry in document.groups[0].evidence] == ["timeout", "disk full"]
     assert document.first_seen is None
     assert document.last_seen is None
-    restored = await ParseEngine().materialize(parser, source, (document,), context)
+    restored = await ParseEngine().materialize(
+        MaterializeRequest(parser=parser, source=source, aggregates=(document,), context=context)
+    )
     assert restored == result.events
     assert [event.attributes["text"] for event in restored] == source.splitlines()
     assert [event.evidence.line_number for event in restored[:2]] == [1, 2]
@@ -152,7 +164,7 @@ async def test_mixed_file_classifies_logs_code_and_other_with_byte_evidence() ->
     )
     result = await MixedContentParser().parse(
         source,
-        ParseContext(source_id="mixed.txt", source_offset=15, partition_id="p0"),
+        context=ParseContext(source_id="mixed.txt", source_offset=15, partition_id="p0"),
     )
     assert [event.event_type for event in result.events] == [
         "log",
@@ -264,7 +276,7 @@ async def test_routes_reuse_child_parsers_and_keep_their_results_and_provenance(
         partition_id="part",
         source_offset=10,
     )
-    result = await parser.parse(source, context)
+    result = await parser.parse(source, context=context)
     assert [event.event_type for event in result.events] == [
         "timeout",
         "error",
@@ -333,7 +345,9 @@ async def test_multiline_json_route_keeps_one_record_between_other_lines() -> No
         '[\n  {"id": 3}\n]\n'
         "tail"
     )
-    result = await parser.parse(source, ParseContext(source_id="mixed.txt", source_offset=13))
+    result = await parser.parse(
+        source, context=ParseContext(source_id="mixed.txt", source_offset=13)
+    )
     assert not result.errors
     assert [event.event_type for event in result.events] == [
         "other",
@@ -366,7 +380,12 @@ async def test_multiline_json_route_keeps_one_record_between_other_lines() -> No
         ("error", 1),
     ]
     restored = await ParseEngine().materialize(
-        parser, source, documents, ParseContext(source_id="mixed.txt", source_offset=13)
+        MaterializeRequest(
+            parser=parser,
+            source=source,
+            aggregates=documents,
+            context=ParseContext(source_id="mixed.txt", source_offset=13),
+        )
     )
     assert restored == result.events
 
@@ -451,8 +470,13 @@ async def test_fence_routes_parse_fenced_bodies_by_declared_language() -> None:
     assert statistics["code_fence:json"] == 1
     assert statistics["code_fence"] == 11
     engine = ParseEngine()
-    documents = await engine.aggregate(parser, result.events)
-    assert await engine.materialize(parser, source, documents) == result.events
+    documents = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
+    assert (
+        await engine.materialize(
+            MaterializeRequest(parser=parser, source=source, aggregates=documents)
+        )
+        == result.events
+    )
 
 
 async def test_fence_body_a_parser_raises_on_is_kept_as_code_with_a_warning() -> None:

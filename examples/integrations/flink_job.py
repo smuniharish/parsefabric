@@ -77,7 +77,7 @@ def verify_results(output: Path, records: list[tuple[str, ParseContext]]) -> int
     if len(actual) != len(records):
         raise AssertionError(f"Flink returned {len(actual)} records; expected {len(records)}")
     parser = mixed_parser()
-    expected = [run_sync(parser.parse(source, context)) for source, context in records]
+    expected = [run_sync(parser.parse(source, context=context)) for source, context in records]
     if actual != expected:
         raise AssertionError("Flink result/evidence differs from local parser")
     for result, (source, context) in zip(actual, records, strict=True):

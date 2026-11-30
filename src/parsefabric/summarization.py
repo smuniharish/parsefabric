@@ -292,7 +292,7 @@ class EvidenceSummarizer:
         return self._max_aggregates
 
     async def summarize_result(
-        self, result: ParseResult, aggregates: Sequence[EvidenceAggregate]
+        self, result: ParseResult, *, aggregates: Sequence[EvidenceAggregate]
     ) -> ParseResult:
         """Return ``result`` with the summary of ``aggregates`` as ``llm_result``.
 

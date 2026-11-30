@@ -4,16 +4,16 @@
     {
       "id": 1,
       "prompt": "ingest.py in files/checkout_ingest parses checkout.log with a hand-written regex and stores a JSON list of failures. It misses the Python traceback and loses line numbers. Rewrite it with parsefabric so every failure keeps its line, the stored data is compact, and we can prove it rebuilds the original events.",
-      "expected_output": "ingest becomes async, parses with a parser that understands both log lines and tracebacks (MixedContentParser routing or ApplicationLogParser plus PythonTracebackParser), aggregates the events of the document, stores engine.serialize output, and a test shows materialize rebuilds the parsed events exactly.",
+      "expected_output": "ingest becomes async, parses through engine.parse(ParseRequest(...)) with a parser that understands both log lines and tracebacks (MixedContentParser routing or ApplicationLogParser plus PythonTracebackParser), aggregates the events of the document, stores engine.serialize output, and a test shows materialize rebuilds the parsed events exactly.",
       "files": [
         "files/checkout_ingest/ingest.py",
         "files/checkout_ingest/checkout.log"
       ],
       "assertions": [
-        "Parsing goes through ParseEngine or a parsefabric parser's async parse, with a ParseContext carrying a source_id",
+        "Parsing goes through ParseEngine.parse with a ParseRequest, or a parsefabric parser's async parse with context passed by keyword, and the ParseContext carries a source_id",
         "The traceback in checkout.log produces an event instead of being dropped",
         "Stored data is the output of engine.serialize on aggregates of one document",
-        "A test calls materialize with the same source, context and parser and asserts the events are equal",
+        "A test calls engine.materialize with a MaterializeRequest holding the same source, context and parser and asserts the events are equal",
         "No line numbers or byte offsets are recomputed by hand; evidence fields are used",
         "Every parsefabric coroutine is awaited"
       ]
@@ -21,11 +21,12 @@
     {
       "id": 2,
       "prompt": "Our nightly job parses 4 GB application logs with parsefabric in one call and runs out of memory. Split the work across 8 processes without changing which events are produced or their line numbers.",
-      "expected_output": "Uses LinePartitioner to split the document, parses partitions on a ProcessExecutionBackend with module-level picklable functions, passes source_offset and re-bases line numbers with partition.start_line, and aggregates all events of the document together in source order.",
+      "expected_output": "Uses LinePartitioner to split the document, parses the partitions with ParseEngine(backend=ProcessExecutionBackend(max_workers=8)) and parse_stream or parse_batch over a BatchParseRequest of ParseInput items, keeps the parser module-level and picklable under a main guard, passes source_offset and re-bases line numbers with partition.start_line, and aggregates all events of the document together in source order.",
       "files": [],
       "assertions": [
         "LinePartitioner (or partitioner.partition) splits the input, and the parser is line-partitionable",
-        "ProcessExecutionBackend runs a module-level function, inside an if __name__ == '__main__' guard",
+        "ProcessExecutionBackend is passed as ParseEngine(backend=...), with a module-level parser class and an if __name__ == '__main__' guard",
+        "Partitions are parsed with parse_stream or parse_batch over a BatchParseRequest of ParseInput items with bounded max_concurrency",
         "Each partition is parsed with ParseContext(source_offset=partition.start_offset)",
         "Line numbers are re-based with partition.start_line",
         "Per-partition aggregates of the same document are not merged with merge_aggregates"
@@ -41,6 +42,20 @@
         "Names a different ParseContext or a modified source (for example line endings) as causes",
         "Recommends materializing with the exact source, context and parser version",
         "Does not suggest catching IntegrityError to continue or editing the stored document"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Our agent platform already uses agxai for explainability. Make every parsefabric parse in our ingest service show up as agxai evidence linked to the source file, and store the lineage in our own ProvenanceStore instead of memory. A failed lineage write must fail the ingest.",
+      "expected_output": "Installs parsefabric[agxai], builds an application-owned XAIRuntime with XAIConfig(failure_mode=FailureMode.FAIL_CLOSED), registers the custom store with runtime.register(ProvenanceStore, store), passes AgxaiProvenanceRecorder(runtime) as ParseEngine(provenance=..., strict_provenance=True), sets ParseContext(source_id=...) so the DERIVED_FROM link is written, and closes the runtime at shutdown.",
+      "files": [],
+      "assertions": [
+        "The recorder is AgxaiProvenanceRecorder from parsefabric.integrations.agxai, passed as ParseEngine(provenance=...)",
+        "The custom store is registered on the application's XAIRuntime with runtime.register(ProvenanceStore, ...), not inside parsefabric code",
+        "strict_provenance=True and an agxai failure mode that raises (FAIL_CLOSED or STRICT) are both set",
+        "Each parse context sets source_id so the source is linked to the parse evidence",
+        "The application, not the recorder, closes the runtime",
+        "No agxai API is invented; only XAIRuntime, XAIConfig, FailureMode, ProvenanceStore and register are used"
       ]
     }
   ]

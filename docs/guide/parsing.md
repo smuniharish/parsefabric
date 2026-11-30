@@ -6,26 +6,114 @@ statistics. This page explains those building blocks and how the engine
 completes them.
 
 <figure class="diagram" markdown="span">
-  ![A source and its ParseContext go to parser.parse, which produces events with line, byte span and pattern evidence; the engine fills missing source, parser, version, partition and correlation fields; failures with continue_on_error become ParseIssue records; everything ends up in a ParseResult.](../assets/diagrams/parse-flow.png){ width="525" }
+  ![A source and its ParseContext go to parser.parse, which produces events with line, byte span and pattern evidence; the engine fills missing source, parser, version, partition and correlation fields; failures in a batch with continue_on_error become ParseIssue records; everything ends up in a ParseResult.](../assets/diagrams/parse-flow.png){ width="528" }
   <figcaption>The parser records positions and patterns; the engine fills
   identifying fields that the parser left empty.</figcaption>
 </figure>
 
 ## Run a parser
 
-`ParseEngine.parse(parser, source, context)` awaits `parser.parse` and then:
+Every `ParseEngine` operation takes one request object. To parse one input,
+pass a `ParseRequest` with the parser, the source and an optional
+`ParseContext`:
+
+<!-- docs-test: skip -->
+```python
+result = await engine.parse(ParseRequest(parser=parser, source=text, context=context))
+```
+
+The engine runs the parse on its [execution backend](execution.md) and then:
 
 - fills evidence fields that the parser left empty (`source_id`,
   `parser_name`, `parser_version`, `partition_id`, `correlation_id`) from the
   context and the parser's identity,
-- records a failure as a `ParseIssue` instead of raising it when you pass
-  `continue_on_error=True`, and
-- reports lifecycle events to an
-  [observability sink](observability.md).
+- reports lifecycle events to an [observability sink](observability.md), and
+- hands one record to the [provenance recorder](provenance.md), if one is
+  configured.
 
-You can also call `await parser.parse(source, context)` directly. The
-built-in parsers fill their own evidence, so the events are the same; you only
-lose the lifecycle events and the error tolerance.
+How parses run (the backend, a per-parse `timeout`, the sink, the provenance
+recorder and the codec) is engine configuration, set once with keyword
+arguments on `ParseEngine`. A request carries only the input of one call.
+Requests are immutable and check their fields when they are created: a wrong
+type raises `TypeError`.
+
+You can also call `await parser.parse(source, context=context)` directly;
+`context` is keyword-only. The built-in parsers fill their own evidence, so
+the events are the same; you only lose the backend, the timeout, the
+lifecycle events and the provenance record.
+
+## Batches and streams
+
+A `BatchParseRequest` parses many inputs with one parser. Each input is a
+`ParseInput` with its own source and context; any other item raises
+`TypeError`. Inputs come from a synchronous or an asynchronous iterable and
+are read lazily, only when there is room for another parse.
+
+| Method | Returns | Order |
+| --- | --- | --- |
+| `parse_stream(request)` | An async iterator that yields each result as soon as it is ready | Input order when `max_concurrency` is 1; completion order otherwise |
+| `parse_batch(request)` | A tuple of every result | Always input order |
+
+```python
+import asyncio
+
+from parsefabric import BatchParseRequest, ParseContext, ParseEngine, ParseInput
+from parsefabric.builtins import ApplicationLogParser
+
+LOGS = {
+    "api.log": "upstream timed out\n",
+    "db.log": b"\xff not UTF-8",
+    "auth.log": "permission denied for user 7\n",
+}
+
+
+async def main() -> None:
+    request = BatchParseRequest(
+        parser=ApplicationLogParser(),
+        inputs=[ParseInput(text, ParseContext(source_id=name)) for name, text in LOGS.items()],
+        max_concurrency=2,
+        continue_on_error=True,
+    )
+    for result in await ParseEngine().parse_batch(request):
+        if result.errors:
+            issue = result.errors[0]
+            print(issue.input_index, issue.source_id, issue.error_type)
+        else:
+            print([event.event_type for event in result.events])
+
+
+asyncio.run(main())
+```
+
+Output:
+
+```text
+['timeout']
+1 db.log UnicodeDecodeError
+['authorization_failure']
+```
+
+The batch policy lives on the request:
+
+`max_concurrency`
+:   How many parses may be in flight at once; defaults to 1. A value above 1
+    needs a parser whose capabilities declare it parallel-safe, otherwise
+    building the request raises `CapabilityError`. A value that is not a
+    positive integer raises `ValueError`.
+
+`continue_on_error`
+:   By default the first failure stops the batch and propagates; outstanding
+    parses are cancelled. With `continue_on_error=True`, a failed input
+    yields a result whose `errors` holds one `ParseIssue` with the exception
+    type, message, traceback, `source_id` and the zero-based `input_index` of
+    the input, which identifies it when results arrive out of order. A
+    timeout becomes an issue too. Cancellation always propagates.
+
+Concurrency is bounded and back-pressured: `parse_stream` reads the next
+input only when fewer than `max_concurrency` parses are in flight, so a slow
+consumer slows the producer and memory stays bounded however long the stream
+is. Closing or cancelling the iterator cancels outstanding parses. A batch
+built from an iterator or a generator can be consumed only once.
 
 ## Describe the input
 
@@ -89,12 +177,13 @@ boundaries as `str.splitlines`.
 
 ## Failures
 
-Parser exceptions propagate by default; cancellation always propagates. With
-`continue_on_error=True`, the engine returns a result whose `errors` holds a
-`ParseIssue` with the exception type, message and traceback, so one bad input does not
-stop a stream. Some parsers record expected problems as issues on their own:
-`JSONParser` and `CLIOutputParser`, for example, return an `unparsed` event
-and an issue for input they cannot decode.
+`ParseEngine.parse` raises whatever the parser or the backend raises, and
+`TimeoutError` when the parse outlasts the engine's `timeout`; cancellation
+always propagates. To record failures instead of raising them, parse a batch
+with `continue_on_error=True` (see [Batches and streams](#batches-and-streams)),
+even for a single input. Some parsers record expected problems as issues on
+their own: `JSONParser` and `CLIOutputParser`, for example, return an
+`unparsed` event and an issue for input they cannot decode.
 
 All ParseFabric exceptions derive from `ParseFabricError`; see the
 [errors reference](../reference/errors.md).
@@ -107,7 +196,7 @@ All ParseFabric exceptions derive from `ParseFabricError`; see the
 ```python
 import asyncio
 
-from parsefabric import ParseContext, ParseEngine
+from parsefabric import ParseContext, ParseEngine, ParseRequest
 from parsefabric.builtins import ApplicationLogParser
 from parsefabric.serialization import dumps_result, iter_ndjson, loads_result
 
@@ -115,8 +204,9 @@ from parsefabric.serialization import dumps_result, iter_ndjson, loads_result
 async def main() -> None:
     engine = ParseEngine()
     parser = ApplicationLogParser()
+    context = ParseContext(source_id="api.log")
     results = [
-        await engine.parse(parser, line, ParseContext(source_id="api.log"))
+        await engine.parse(ParseRequest(parser=parser, source=line, context=context))
         for line in ("upstream timed out", "permission denied for user 7")
     ]
 

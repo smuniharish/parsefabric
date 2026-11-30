@@ -414,7 +414,7 @@ def test_all_sample_and_configuration_combinations_render_consistently(
     assert json.loads(_json_output(app, "Complete ParseResult JSON")) == result.to_dict()
     assert result.llm_result is None
     metrics = asyncio.run(
-        measure_compression(source, asyncio.run(ParseEngine().serialize(aggregates)))
+        measure_compression(source, output=asyncio.run(ParseEngine().serialize(aggregates)))
     )
     assert [metric.value for metric in app.metric[3:]] == [
         f"{metrics.input_bytes:,} B",

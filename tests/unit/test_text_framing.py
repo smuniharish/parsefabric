@@ -108,7 +108,7 @@ async def test_partition_boundaries_preserve_blank_lines_and_complete_byte_spans
 ) -> None:
     source = "\n".join(records)
     parser = DeterministicParser([RegexPattern("record", r"^(?P<message>.*)$")], name="every-line")
-    expected = await parser.parse(source, ParseContext(source_id="s"))
+    expected = await parser.parse(source, context=ParseContext(source_id="s"))
     observed = []
     partitions = await collect(
         LinePartitioner(max_lines=max_lines, max_bytes=max_bytes).partition(
@@ -120,7 +120,7 @@ async def test_partition_boundaries_preserve_blank_lines_and_complete_byte_spans
         assert len(partition.content.encode("utf-8")) <= max_bytes
         result = await parser.parse(
             partition.content,
-            ParseContext(source_id="s", source_offset=partition.start_offset),
+            context=ParseContext(source_id="s", source_offset=partition.start_offset),
         )
         for event in result.events:
             assert event.evidence.line_number is not None

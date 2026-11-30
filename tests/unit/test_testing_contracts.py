@@ -1,6 +1,6 @@
 """The public contract checks accept every built-in and reject broken subclasses."""
 
-from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterable, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Iterable, Sequence
 from typing import Any, override
 
 import pytest
@@ -26,12 +26,7 @@ from parsefabric.builtins.code_detection import CodeDetector, TreeSitterCodeDete
 from parsefabric.capabilities import ParserCapabilities
 from parsefabric.codecs import AggregateCodec, EvidenceCodec, StrictJSONCodec
 from parsefabric.compression import ApproximateTokenizer, Tokenizer
-from parsefabric.execution import (
-    AsyncExecutionBackend,
-    ExecutionBackend,
-    ProcessExecutionBackend,
-    ThreadExecutionBackend,
-)
+from parsefabric.execution import AsyncExecutionBackend
 from parsefabric.llm import ChatMessage, LanguageModel
 from parsefabric.observability import (
     CompositeObservabilitySink,
@@ -39,10 +34,12 @@ from parsefabric.observability import (
     NullObservabilitySink,
     OpenTelemetryObservabilitySink,
 )
-from parsefabric.parser import AsyncParser, DeterministicParser, Parser
+from parsefabric.parser import DeterministicParser, Parser, SemanticParser
 from parsefabric.partitioning import LinePartitioner, Partition, Partitioner
 from parsefabric.patterns import ExactPattern, PatternMatch, PredicatePattern, RegexPattern
+from parsefabric.provenance import ProvenanceRecord, ProvenanceRecorder
 from parsefabric.registry import InMemoryParserRegistry, ParserRegistry
+from parsefabric.requests import ParseRequest
 from parsefabric.testing import (
     check_aggregator,
     check_code_detector,
@@ -56,6 +53,7 @@ from parsefabric.testing import (
     check_parser_registry,
     check_partitioner,
     check_pattern,
+    check_provenance_recorder,
     check_tokenizer,
 )
 
@@ -72,12 +70,12 @@ LINE_CAPABILITIES = ParserCapabilities(
 )
 
 
-class _Uppercase(AsyncParser):
+class _Uppercase(SemanticParser):
     def __init__(self) -> None:
         super().__init__(name="uppercase")
 
     @override
-    async def parse(self, source: object, context: ParseContext | None = None) -> ParseResult:
+    async def parse(self, source: object, *, context: ParseContext | None = None) -> ParseResult:
         return ParseResult(events=(ParsedEvent("upper", attributes={"text": str(source).upper()}),))
 
 
@@ -98,40 +96,32 @@ class _Uppercase(AsyncParser):
 async def test_built_in_parsers_honor_the_parser_contract(
     parser: Parser[Aggregate], source: str
 ) -> None:
-    result = await check_parser(parser, source, ParseContext(source_id="contract"))
+    result = await check_parser(
+        ParseRequest(parser=parser, source=source, context=ParseContext(source_id="contract"))
+    )
     assert result.events
 
 
 async def test_built_in_aggregators_honor_the_aggregation_contract() -> None:
     application = ApplicationLogParser()
-    events = (await application.parse(LOG, ParseContext(source_id="log"))).events
-    reproducible = await check_aggregator(EvidenceAggregator(reproducible=True), events)
+    events = (await application.parse(LOG, context=ParseContext(source_id="log"))).events
+    reproducible = await check_aggregator(EvidenceAggregator(reproducible=True), events=events)
     assert reproducible
-    assert await check_aggregator(EvidenceAggregator(reproducible=False), events)
-    counts = await check_aggregator(EventAggregator(group_by=("message",)), events)
+    assert await check_aggregator(EvidenceAggregator(reproducible=False), events=events)
+    counts = await check_aggregator(EventAggregator(group_by=("message",)), events=events)
     assert all(isinstance(item, CountAggregate) for item in counts)
     mixed = MixedContentParser()
     mixed_events = (await mixed.parse("ERROR failed\n{}\nplain words\n")).events
-    assert await check_aggregator(mixed.aggregator, mixed_events)
-    assert await check_codec(EvidenceCodec(), reproducible)
+    assert await check_aggregator(mixed.aggregator, events=mixed_events)
+    assert await check_codec(EvidenceCodec(), aggregates=reproducible)
 
 
 async def test_line_partitioner_honors_the_partitioning_contract() -> None:
     lines = ["first", "second ü", "third", "", "fifth"]
     partitions = await check_partitioner(
-        LinePartitioner(max_lines=2), lines, capabilities=LINE_CAPABILITIES
+        LinePartitioner(max_lines=2), lines=lines, capabilities=LINE_CAPABILITIES
     )
     assert [partition.start_line for partition in partitions] == [1, 3, 5]
-
-
-@pytest.mark.parametrize(
-    "factory",
-    [AsyncExecutionBackend, ThreadExecutionBackend, ProcessExecutionBackend],
-)
-async def test_built_in_backends_honor_the_execution_contract(
-    factory: Callable[[], ExecutionBackend],
-) -> None:
-    await check_execution_backend(factory())
 
 
 async def test_built_in_sinks_honor_the_sink_contract() -> None:
@@ -163,20 +153,28 @@ async def test_language_model_contract() -> None:
 
 async def test_in_memory_registry_honors_the_registry_contract() -> None:
     registry = InMemoryParserRegistry()
-    await check_parser_registry(registry, [JSONParser(), ApplicationLogParser(), _Uppercase()])
+    await check_parser_registry(
+        registry, parsers=[JSONParser(), ApplicationLogParser(), _Uppercase()]
+    )
     assert await registry.names() == ()
 
 
 async def test_tokenizer_detector_backend_and_pattern_contracts() -> None:
     await check_tokenizer(ApproximateTokenizer())
     await check_code_detector(
-        TreeSitterCodeDetector(["python"]), {"import os": "python", "plain words": None}
+        TreeSitterCodeDetector(["python"]), expected={"import os": "python", "plain words": None}
     )
-    assert await check_command_output_backend(JcBackend(), "kv", "a=1\n") == ({"a": "1"},)
-    regex = check_pattern(RegexPattern("error", r"ERROR (?P<message>.+)"), "ERROR x", "INFO x")
+    assert await check_command_output_backend(JcBackend(), command="kv", output="a=1\n") == (
+        {"a": "1"},
+    )
+    regex = check_pattern(
+        RegexPattern("error", r"ERROR (?P<message>.+)"), matching="ERROR x", other="INFO x"
+    )
     assert regex.attributes == {"message": "x"}
-    check_pattern(ExactPattern("ok", "ok"), "ok", "no")
-    check_pattern(PredicatePattern("long", lambda value: len(str(value)) > 3), "long", "no")
+    check_pattern(ExactPattern("ok", "ok"), matching="ok", other="no")
+    check_pattern(
+        PredicatePattern("long", lambda value: len(str(value)) > 3), matching="long", other="no"
+    )
 
 
 async def test_parser_contract_rejects_broken_parsers() -> None:
@@ -197,26 +195,31 @@ async def test_parser_contract_rejects_broken_parsers() -> None:
             return self._overrides.get("capabilities", super().capabilities)
 
         @override
-        async def parse(self, source: object, context: ParseContext | None = None) -> ParseResult:
+        async def parse(
+            self, source: object, *, context: ParseContext | None = None
+        ) -> ParseResult:
             self._calls += 1
             if self._overrides.get("empty"):
                 return ParseResult()
             if self._overrides.get("unstable"):
                 return ParseResult(events=(ParsedEvent("call", attributes={"n": self._calls}),))
-            return await super().parse(source, context)
+            return await super().parse(source, context=context)
 
-    with pytest.raises(AssertionError, match="must be a Parser"):
+    with pytest.raises(AssertionError, match="must be a ParseRequest"):
         # pyrefly: ignore[bad-argument-type]
-        await check_parser(object(), "x")
+        await check_parser(Broken())
     with pytest.raises(AssertionError, match=r"parser\.name"):
-        await check_parser(Broken(name=""), "x")
+        await check_parser(ParseRequest(parser=Broken(name=""), source="x"))
     with pytest.raises(AssertionError, match="ParserCapabilities"):
-        await check_parser(Broken(capabilities=object()), "x")
+        await check_parser(ParseRequest(parser=Broken(capabilities=object()), source="x"))
     with pytest.raises(AssertionError, match="at least one event"):
-        await check_parser(Broken(empty=True), "x")
+        await check_parser(ParseRequest(parser=Broken(empty=True), source="x"))
     with pytest.raises(AssertionError, match="equal results"):
         await check_parser(
-            Broken(unstable=True, capabilities=ParserCapabilities(deterministic=True)), "x"
+            ParseRequest(
+                parser=Broken(unstable=True, capabilities=ParserCapabilities(deterministic=True)),
+                source="x",
+            )
         )
 
 
@@ -270,7 +273,7 @@ class _ListAggregator(Aggregator[CountAggregate]):
 
 async def test_aggregator_contract_rejects_broken_aggregators() -> None:
     events = (ParsedEvent("x"),)
-    assert await check_aggregator(_ListAggregator("ok"), events)
+    assert await check_aggregator(_ListAggregator("ok"), events=events)
     cases = {
         "list": "return a tuple",
         "object": "Aggregate instances",
@@ -281,12 +284,12 @@ async def test_aggregator_contract_rejects_broken_aggregators() -> None:
     }
     for mode, message in cases.items():
         with pytest.raises(AssertionError, match=message):
-            await check_aggregator(_ListAggregator(mode), events)
+            await check_aggregator(_ListAggregator(mode), events=events)
     with pytest.raises(AssertionError, match="must be an Aggregator"):
         # pyrefly: ignore[bad-argument-type]
-        await check_aggregator(object(), events)
+        await check_aggregator(object(), events=events)
     with pytest.raises(AssertionError, match="must not be empty"):
-        await check_aggregator(_ListAggregator("ok"), ())
+        await check_aggregator(_ListAggregator("ok"), events=())
 
 
 async def test_parser_contract_skips_rules_a_parser_does_not_declare() -> None:
@@ -301,8 +304,8 @@ async def test_parser_contract_skips_rules_a_parser_does_not_declare() -> None:
         def build_aggregator(self) -> Aggregator[Any]:
             return EventAggregator()
 
-    assert await check_parser(Plain(), "x")
-    assert await check_parser(Counting(), "x")
+    assert await check_parser(ParseRequest(parser=Plain(), source="x"))
+    assert await check_parser(ParseRequest(parser=Counting(), source="x"))
 
 
 async def test_parser_contract_rejects_broken_aggregation() -> None:
@@ -316,9 +319,9 @@ async def test_parser_contract_rejects_broken_aggregation() -> None:
             return _ListAggregator(self._mode)
 
     with pytest.raises(AssertionError, match="asynchronous stream must agree"):
-        await check_parser(Unstable("stream"), "x")
+        await check_parser(ParseRequest(parser=Unstable("stream"), source="x"))
     with pytest.raises(AssertionError, match="materialize must rebuild"):
-        await check_parser(Unstable("lossless"), "x")
+        await check_parser(ParseRequest(parser=Unstable("lossless"), source="x"))
 
 
 class _Codec(AggregateCodec):
@@ -353,7 +356,7 @@ class _Codec(AggregateCodec):
 async def test_codec_contract_rejects_broken_codecs() -> None:
     parser = ApplicationLogParser()
     aggregates = await parser.aggregate((await parser.parse(LOG)).events)
-    assert await check_codec(_Codec(), aggregates)
+    assert await check_codec(_Codec(), aggregates=aggregates)
     cases = {
         "bytes": "return text",
         "unstable": "deterministic",
@@ -362,12 +365,12 @@ async def test_codec_contract_rejects_broken_codecs() -> None:
     }
     for mode, message in cases.items():
         with pytest.raises(AssertionError, match=message):
-            await check_codec(_Codec(mode), aggregates)
+            await check_codec(_Codec(mode), aggregates=aggregates)
     with pytest.raises(AssertionError, match=r"codec\.format"):
-        await check_codec(_Codec(format_=""), aggregates)
+        await check_codec(_Codec(format_=""), aggregates=aggregates)
     with pytest.raises(AssertionError, match="AggregateCodec"):
         # pyrefly: ignore[bad-argument-type]
-        await check_codec(object(), aggregates)
+        await check_codec(object(), aggregates=aggregates)
 
 
 class _Partitioner(Partitioner):
@@ -390,7 +393,7 @@ async def test_partitioner_contract_rejects_broken_partitioners() -> None:
     first = Partition("0", "contract", 1, 0, "a\n")
     second = Partition("1", "contract", 2, 2, "b")
     good = _Partitioner([first, second], [first, second])
-    assert await check_partitioner(good, ["a", "b"], capabilities=LINE_CAPABILITIES)
+    assert await check_partitioner(good, lines=["a", "b"], capabilities=LINE_CAPABILITIES)
     cases: dict[str, Partitioner] = {
         "at least one partition": _Partitioner([]),
         # pyrefly: ignore[bad-argument-type]
@@ -404,50 +407,42 @@ async def test_partitioner_contract_rejects_broken_partitioners() -> None:
     }
     for message, partitioner in cases.items():
         with pytest.raises(AssertionError, match=message):
-            await check_partitioner(partitioner, ["a", "b"], capabilities=LINE_CAPABILITIES)
+            await check_partitioner(partitioner, lines=["a", "b"], capabilities=LINE_CAPABILITIES)
     with pytest.raises(AssertionError, match="must be a Partitioner"):
         # pyrefly: ignore[bad-argument-type]
-        await check_partitioner(object(), ["a"], capabilities=LINE_CAPABILITIES)
+        await check_partitioner(object(), lines=["a"], capabilities=LINE_CAPABILITIES)
     with pytest.raises(AssertionError, match="must not be empty"):
-        await check_partitioner(good, [], capabilities=LINE_CAPABILITIES)
+        await check_partitioner(good, lines=[], capabilities=LINE_CAPABILITIES)
 
 
 class _Backend(AsyncExecutionBackend):
     def __init__(self, mode: str) -> None:
         super().__init__()
         self._mode = mode
+        self._first: ParseResult | None = None
 
     @override
-    async def run(self, function: Callable[..., Any], /, *args: object, **kwargs: object) -> Any:
-        if self._mode == "swallow" and function.__name__ == "_contract_fail":
-            return None
-        if self._mode == "message" and function.__name__ == "_contract_fail":
-            raise ValueError("other")
-        if self._mode == "sync-only" and function.__name__ == "_contract_double_async":
-            return function
+    async def execute(self, request: ParseRequest) -> ParseResult:
+        failing = request.source == "fail"
         if self._mode == "wrong":
-            return 0
-        return await super().run(function, *args, **kwargs)
-
-    @override
-    # pyrefly: ignore[bad-override]
-    async def map(
-        self, function: Callable[[Any], Any], items: Iterable[Any], *, max_in_flight: int = 1
-    ) -> AsyncIterator[Any]:
-        if self._mode == "drop":
-            yield 0
-            return
-        async for item in super().map(function, items, max_in_flight=max_in_flight):
-            yield item
+            return ParseResult()
+        if self._mode == "swallow" and failing:
+            return ParseResult()
+        if self._mode == "message" and failing:
+            raise ValueError("other")
+        result = await super().execute(request)
+        if self._mode == "stale":
+            self._first = self._first or result
+            return self._first
+        return result
 
 
 async def test_execution_contract_rejects_broken_backends() -> None:
     cases = {
-        "wrong": "return the result",
-        "sync-only": "await coroutine functions",
-        "swallow": "propagate the callable's exception",
+        "wrong": "return the parser's result",
+        "stale": "concurrent requests independently",
+        "swallow": "propagate the parser's exception",
         "message": "propagate the exception",
-        "drop": "one result per item",
     }
     for mode, message in cases.items():
         with pytest.raises(AssertionError, match=message):
@@ -455,6 +450,29 @@ async def test_execution_contract_rejects_broken_backends() -> None:
     with pytest.raises(AssertionError, match="ExecutionBackend"):
         # pyrefly: ignore[bad-argument-type]
         await check_execution_backend(object())
+
+
+class _Recorder(ProvenanceRecorder):
+    def __init__(self) -> None:
+        self.records: list[ProvenanceRecord] = []
+
+    @override
+    async def record(self, record: ProvenanceRecord) -> None:
+        self.records.append(record)
+
+
+async def test_provenance_recorder_contract() -> None:
+    recorder = _Recorder()
+    await check_provenance_recorder(recorder)
+    succeeded, failed = recorder.records
+    assert succeeded.succeeded
+    assert succeeded.result is not None
+    assert succeeded.context == ParseContext(source_id="contract.log", correlation_id="contract")
+    assert not failed.succeeded
+    assert isinstance(failed.error, ValueError)
+    with pytest.raises(AssertionError, match="ProvenanceRecorder"):
+        # pyrefly: ignore[bad-argument-type]
+        await check_provenance_recorder(object())
 
 
 async def test_simple_contracts_reject_wrong_types_and_behavior() -> None:
@@ -469,13 +487,13 @@ async def test_simple_contracts_reject_wrong_types_and_behavior() -> None:
         await check_tokenizer(object())
     with pytest.raises(AssertionError, match="CodeDetector"):
         # pyrefly: ignore[bad-argument-type]
-        await check_code_detector(object(), {})
+        await check_code_detector(object(), expected={})
     with pytest.raises(AssertionError, match="CommandOutputBackend"):
         # pyrefly: ignore[bad-argument-type]
-        await check_command_output_backend(object(), "kv", "a=1")
+        await check_command_output_backend(object(), command="kv", output="a=1")
     with pytest.raises(AssertionError, match="must be a Pattern"):
         # pyrefly: ignore[bad-argument-type]
-        check_pattern(object(), "a", "b")
+        check_pattern(object(), matching="a", other="b")
 
     class Counting(Tokenizer):
         def __init__(self, counts: Sequence[int], by_bytes: int | None = None) -> None:
@@ -493,9 +511,9 @@ async def test_simple_contracts_reject_wrong_types_and_behavior() -> None:
     with pytest.raises(AssertionError, match="empty text"):
         await check_tokenizer(Counting([1]))
     with pytest.raises(AssertionError, match="never shrink"):
-        await check_tokenizer(Counting([0, 3, 1]), ("ab", "abc"))
+        await check_tokenizer(Counting([0, 3, 1]), samples=("ab", "abc"))
     with pytest.raises(AssertionError, match="count_bytes"):
-        await check_tokenizer(Counting([0, 1], by_bytes=9), ("a",))
+        await check_tokenizer(Counting([0, 1], by_bytes=9), samples=("a",))
 
     class Fixed(CodeDetector):
         @override
@@ -503,7 +521,7 @@ async def test_simple_contracts_reject_wrong_types_and_behavior() -> None:
             return "sql"
 
     with pytest.raises(AssertionError, match="expected 'python'"):
-        await check_code_detector(Fixed(), {"import os": "python"})
+        await check_code_detector(Fixed(), expected={"import os": "python"})
 
     class Failing(JcBackend):
         @override
@@ -511,7 +529,7 @@ async def test_simple_contracts_reject_wrong_types_and_behavior() -> None:
             raise ValueError("unreadable")
 
     with pytest.raises(AssertionError, match="without issues"):
-        await check_command_output_backend(Failing(), "kv", "a=1")
+        await check_command_output_backend(Failing(), command="kv", output="a=1")
 
 
 async def test_command_output_backend_contract_rejects_unnamed_backends() -> None:
@@ -522,7 +540,7 @@ async def test_command_output_backend_contract_rejects_unnamed_backends() -> Non
             return ""
 
     with pytest.raises(AssertionError, match=r"backend\.name"):
-        await check_command_output_backend(Unnamed(), "kv", "a=1")
+        await check_command_output_backend(Unnamed(), command="kv", output="a=1")
 
 
 def test_pattern_contract_rejects_broken_patterns() -> None:
@@ -561,7 +579,7 @@ def test_pattern_contract_rejects_broken_patterns() -> None:
     }
     for mode, message in cases.items():
         with pytest.raises(AssertionError, match=message):
-            check_pattern(Odd(mode), "word", "other")
+            check_pattern(Odd(mode), matching="word", other="other")
 
 
 async def test_registry_contract_rejects_broken_registries() -> None:
@@ -609,16 +627,16 @@ async def test_registry_contract_rejects_broken_registries() -> None:
     }
     for mode, message in cases.items():
         with pytest.raises(AssertionError, match=message):
-            await check_parser_registry(Loose(mode), parsers)
+            await check_parser_registry(Loose(mode), parsers=parsers)
     with pytest.raises(AssertionError, match="ParserRegistry"):
         # pyrefly: ignore[bad-argument-type]
-        await check_parser_registry(object(), parsers)
+        await check_parser_registry(object(), parsers=parsers)
     with pytest.raises(AssertionError, match="two distinct names"):
-        await check_parser_registry(InMemoryParserRegistry(), [JSONParser(), JSONParser()])
+        await check_parser_registry(InMemoryParserRegistry(), parsers=[JSONParser(), JSONParser()])
     registry: ParserRegistry = InMemoryParserRegistry()
     await registry.register(_Uppercase())
     with pytest.raises(AssertionError, match="start empty"):
-        await check_parser_registry(registry, parsers)
+        await check_parser_registry(registry, parsers=parsers)
 
 
 async def test_json_codec_contract() -> None:

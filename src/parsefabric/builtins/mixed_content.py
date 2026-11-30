@@ -398,7 +398,7 @@ class MixedContentParser(Parser[AggregateT_co]):
         routed_text = data[start - source_start : end - source_start]
         try:
             child = await parser.parse(
-                routed_text.decode("utf-8"), self._child_context(context, start)
+                routed_text.decode("utf-8"), context=self._child_context(context, start)
             )
         except ParseError as error:
             warnings.append(f"{label} kept as code: {error}")
@@ -427,6 +427,7 @@ class MixedContentParser(Parser[AggregateT_co]):
     async def parse(
         self,
         source: object,
+        *,
         context: ParseContext | None = None,
     ) -> ParseResult:
         text = source_text(source, "mixed content parser")
@@ -601,7 +602,7 @@ class MixedContentParser(Parser[AggregateT_co]):
                             start - source_start : byte_offset - source_start
                         ].decode("utf-8")
                 await flush()
-                child = await parser.parse(routed_text, self._child_context(context, start))
+                child = await parser.parse(routed_text, context=self._child_context(context, start))
                 warnings.extend(child.warnings)
                 errors.extend(child.errors)
                 if self._adopt(

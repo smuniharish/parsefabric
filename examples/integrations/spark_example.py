@@ -58,8 +58,9 @@ async def main() -> None:
         # One batch, two allowlisted parser types: application-log and mixed-content.
         actual = SparkBatchParser(spark).parse([*jobs, mixed_job_payload], partitions=2)
         expected = [
-            await ApplicationLogParser().parse(source, context) for source, context in entries
-        ] + [await mixed_parser().parse(MIXED_SOURCE, mixed_context)]
+            await ApplicationLogParser().parse(source, context=context)
+            for source, context in entries
+        ] + [await mixed_parser().parse(MIXED_SOURCE, context=mixed_context)]
         if len(actual) != len(expected):
             raise AssertionError(f"Spark returned {len(actual)} records; expected {len(expected)}")
         if actual != expected:

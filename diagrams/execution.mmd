@@ -1,10 +1,10 @@
 flowchart TB
-    stream["Inputs or a large document"] --> mode{"How to run?"}
-    mode -- "one by one" --> iter["ParseEngine.parse_iter<br/>results in input order"]
-    mode -- "concurrently" --> asyncIter["ParseEngine.parse_async_iter<br/>bounded, completion order"]
+    stream["ParseInput items or a large document"] --> mode{"How to run?"}
+    mode -- "a stream or a batch" --> batch["parse_stream / parse_batch<br/>BatchParseRequest with<br/>max_concurrency in flight"]
     mode -- "split the document" --> partition["LinePartitioner<br/>line-framed parsers only"]
-    partition --> map["ExecutionBackend.map<br/>bounded in-flight work"]
-    map --> local["asyncio, threads<br/>or processes"]
-    map --> custom["Your own backend,<br/>for example Celery"]
-    local --> rebase["Re-base line numbers and aggregate"]
+    partition -- "one ParseInput per partition" --> batch
+    batch --> engine["ParseEngine<br/>timeout covers queue time,<br/>continue_on_error, events"]
+    engine -- "backend.execute(request)" --> local["AsyncExecutionBackend,<br/>ThreadExecutionBackend,<br/>ProcessExecutionBackend"]
+    engine -- "backend.execute(request)" --> custom["ExecutorBackend or your own<br/>backend, for example Celery"]
+    local --> rebase["Results: re-base partition<br/>line numbers and aggregate"]
     custom --> rebase

@@ -27,10 +27,14 @@ materialize them exactly as if they had been parsed locally.
 ## Celery
 
 [`celery_backend.py`](https://github.com/smuniharish/parsefabric/blob/main/examples/integrations/celery_backend.py)
-implements an `ExecutionBackend` that submits jobs to a Celery worker through
-Redis, so `backend.run` and `backend.map` work exactly as with the built-in
-backends. Worker failures propagate to the caller; timeouts surface as errors,
-and revoking a job that is already running is best-effort.
+implements an `ExecutionBackend` whose `execute` turns each `ParseRequest`
+into a job naming the parser, the source and the context, and submits it to a
+Celery worker through Redis. Workers hold a registry of allowlisted parsers
+and return the serialized `ParseResult`. Pass the backend to
+`ParseEngine(backend=...)` and `parse`, `parse_stream` and `parse_batch`
+work exactly as with the built-in backends. Worker failures propagate to the
+caller; the engine's `timeout` bounds every job, and revoking a job that is
+already running is best-effort.
 
 ## Apache Spark
 

@@ -17,6 +17,7 @@ from parsefabric.engine import ParseEngine
 from parsefabric.llm import ChatMessage, LanguageModel
 from parsefabric.models import ParseContext
 from parsefabric.parser.base import Parser
+from parsefabric.requests import ParseRequest
 
 try:
     from langchain_core.language_models import BaseLanguageModel
@@ -100,8 +101,8 @@ def parser_tool(
 
     Args:
         parser: Parser the tool runs.
-        engine: Engine that applies limits and observability; a default
-            `ParseEngine` otherwise.
+        engine: Engine that runs the parse, applying its backend, timeout,
+            sink and provenance; a default `ParseEngine` otherwise.
         name: Tool name; ``parse_<parser name>`` by default.
         description: Tool description shown to the model.
 
@@ -116,7 +117,9 @@ def parser_tool(
     runner = engine or ParseEngine()
 
     async def parse(text: str, source_id: str | None = None) -> dict[str, JSONValue]:
-        result = await runner.parse(parser, text, ParseContext(source_id=source_id))
+        result = await runner.parse(
+            ParseRequest(parser=parser, source=text, context=ParseContext(source_id=source_id))
+        )
         return result.to_dict()
 
     return StructuredTool.from_function(
@@ -140,8 +143,8 @@ def parser_node[StateT: Mapping[str, Any]](
 
     Args:
         parser: Parser the node runs.
-        engine: Engine that applies limits and observability; a default
-            `ParseEngine` otherwise.
+        engine: Engine that runs the parse, applying its backend, timeout,
+            sink and provenance; a default `ParseEngine` otherwise.
         input_key: State key holding the text or bytes to parse.
         output_key: State key the `ParseResult` is written to.
         source_id_key: Optional state key holding the source identifier.
@@ -158,7 +161,13 @@ def parser_node[StateT: Mapping[str, Any]](
 
     async def node(state: StateT) -> dict[str, ParseResult]:
         source_id = state.get(source_id_key) if source_id_key is not None else None
-        result = await runner.parse(parser, state[input_key], ParseContext(source_id=source_id))
+        result = await runner.parse(
+            ParseRequest(
+                parser=parser,
+                source=state[input_key],
+                context=ParseContext(source_id=source_id),
+            )
+        )
         return {output_key: result}
 
     return node

@@ -180,12 +180,13 @@ def test_the_setup_check_requires_the_package_dependency_ranges() -> None:
         if not isinstance(node, ast.AnnAssign):
             continue
         target = node.target
-        if isinstance(target, ast.Name) and target.id in {"REQUIRED", "LANGCHAIN"}:
+        if isinstance(target, ast.Name) and target.id in {"REQUIRED", "LANGCHAIN", "AGXAI"}:
             assert node.value is not None
             checked |= ast.literal_eval(node.value)
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     declared = {}
-    for requirement in [*project["dependencies"], *project["optional-dependencies"]["langchain"]]:
+    extras = project["optional-dependencies"]
+    for requirement in [*project["dependencies"], *extras["langchain"], *extras["agxai"]]:
         match = re.fullmatch(r"([\w-]+)>=([\d.]+)(?:,<([\d.]+))?", requirement)
         assert match, requirement
         name, low, high = match.groups()

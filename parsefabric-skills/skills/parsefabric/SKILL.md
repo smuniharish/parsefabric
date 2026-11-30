@@ -1,26 +1,28 @@
 ---
 name: parsefabric
 description: >-
-  Use this skill when an application parses operational text with ParseFabric
-  (the parsefabric package): application or timestamped logs, JSON documents,
-  Python tracebacks, command output such as df, or documents that mix logs,
-  JSON, code and prose. That includes keeping line and byte-span evidence for
-  every event, storing events as compact checksummed aggregates and rebuilding
-  them exactly, streaming or partitioning parsing across threads, processes or
-  a cluster, sending lifecycle events to OpenTelemetry or structlog, writing
-  checked language-model summaries of parsed evidence, and debugging an
+  Use this skill when an application parses operational text with
+  ParseFabric (the parsefabric package): application or timestamped logs,
+  JSON documents, Python tracebacks, command output such as df, or documents
+  mixing logs, JSON, code and prose. That includes keeping line and
+  byte-span evidence for every event, storing events as compact checksummed
+  aggregates and rebuilding them exactly, streaming or partitioning work
+  across threads, processes or a cluster, sending lifecycle events to
+  OpenTelemetry or structlog, recording provenance with agxai, writing
+  checked language-model summaries of evidence, and debugging an
   IntegrityError, missing events or wrong line numbers. Do not use it to
   subclass a ParseFabric abstract base class (a custom Parser, Pattern,
-  Aggregator, codec, partitioner, execution backend, sink, language model,
-  tokenizer, code detector, command output backend or registry); the
-  parsefabric-extend skill covers those. Do not use it for log shipping,
-  full-text search or metrics.
+  Aggregator, codec, partitioner, execution backend, sink, provenance
+  recorder, language model, tokenizer, code detector, command output backend
+  or registry), which parsefabric-extend covers. Do not use it for log
+  shipping, full-text search or metrics.
 license: Apache-2.0
 compatibility: >-
-  Python 3.12 or newer with parsefabric 1.x installed (pip install
-  parsefabric). The scripts run offline; the langchain extra is optional.
+  Python 3.12 or newer with parsefabric 2.x installed (pip install
+  parsefabric). The scripts run offline; the langchain and agxai extras are
+  optional.
 metadata:
-  version: "1.0.1"
+  version: "2.0.0"
   documentation: "https://parsefabric.readthedocs.io/en/latest/"
 ---
 
@@ -29,10 +31,10 @@ metadata:
 ParseFabric turns operational text into `ParsedEvent`s. Each event records
 its source, line, UTF-8 byte span, pattern and parser version. Aggregates
 store repetitive events compactly and rebuild them exactly. Everything that
-does work is `async`.
+does work is `async`, and every engine operation takes one request object.
 
 ```python
-from parsefabric import ParseContext, ParseEngine
+from parsefabric import ParseContext, ParseEngine, ParseRequest
 from parsefabric.builtins import ApplicationLogParser, MixedContentParser
 from parsefabric.patterns import RegexPattern
 ```
@@ -48,16 +50,19 @@ from parsefabric.patterns import RegexPattern
    [references/parsers.md](references/parsers.md) for patterns, routes, fence
    routes and command output. If no built-in parser fits, switch to the
    parsefabric-extend skill.
-4. Parse with `await ParseEngine().parse(parser, source, ParseContext(source_id=...))`.
-   Pass `continue_on_error=True` when one bad input must not stop a batch,
-   and read `result.errors`.
+4. Parse with `await engine.parse(ParseRequest(parser=parser, source=source,
+   context=ParseContext(source_id=...)))`. For many inputs, use
+   `engine.parse_batch` or `engine.parse_stream` with a `BatchParseRequest`
+   of `ParseInput(source, context)` items; set `continue_on_error=True` when
+   one bad input must not stop the batch, and read each `result.errors`.
 5. To store events, aggregate one source document at a time, serialize, and
    prove that `materialize` rebuilds them. Read
    [references/storage.md](references/storage.md).
 6. For many inputs, large files, or clusters, read
    [references/execution.md](references/execution.md). For telemetry, read
-   [references/observability.md](references/observability.md). For model
-   summaries, read [references/summaries.md](references/summaries.md).
+   [references/observability.md](references/observability.md). For lineage
+   and agxai, read [references/provenance.md](references/provenance.md). For
+   model summaries, read [references/summaries.md](references/summaries.md).
 7. Copy `assets/test_parsing.py` into the project's tests, point it at the
    real parser and a realistic input, and make it pass.
 8. Run `python scripts/verify_setup.py` again, then the project's own tests.
@@ -80,18 +85,22 @@ from parsefabric.patterns import RegexPattern
 - Keep evidence. Read `event.evidence.line_number`, `start_offset`,
   `end_offset` and `pattern_name`; never recompute positions yourself.
 - Aggregate the events of **one** source document, in source order. Combine
-  aggregates of different documents only with `engine.merge_aggregates`.
+  aggregates of different documents only with
+  `engine.merge_aggregates(MergeRequest(parser=..., aggregates=...))`.
 - Treat `IntegrityError` as a real mismatch between the stored aggregates and
   the source, context or parser version. Never catch it to carry on.
 - Declare nothing you have not verified: concurrency needs a
   `parallel_safe` parser, partitioning needs `"line"` framing.
 - Keep parsers independent of where they run. Choose execution backends,
-  sinks and models in application code and pass them in.
+  sinks, provenance recorders and models in application code and pass them
+  in as `ParseEngine(backend=..., sink=..., provenance=...)`.
+- Pass `context` to `Parser.parse` by keyword: `parser.parse(text, context=ctx)`.
 - Redact secrets and personal data before parsing when results are stored or
   sent to a model; events keep the text they describe.
 - Never compile regular expressions supplied by untrusted users.
-- Configure OpenTelemetry, structlog and model providers in the
-  application. ParseFabric never configures them and has no global registry.
+- Configure OpenTelemetry, structlog, model providers and agxai runtimes in
+  the application. ParseFabric never configures them and has no global
+  registry.
 
 ## Gotchas
 
@@ -105,10 +114,15 @@ from parsefabric.patterns import RegexPattern
 - `materialize` for a deterministic parser needs the exact source, context
   and parser version used to parse. Pass `None` as the source only for
   parsers whose aggregator retains events.
-- `parse_async_iter(max_concurrency=n)` yields in completion order;
-  `parse_iter` keeps input order.
-- `ProcessExecutionBackend` needs picklable, module-level callables and an
-  `if __name__ == "__main__":` guard.
+- `parse_stream` with `max_concurrency` above 1 yields in completion order;
+  with 1, and always for `parse_batch`, results keep input order.
+- `max_concurrency` above 1 needs a `parallel_safe` parser; the request
+  raises `CapabilityError` when it is built.
+- `ParseEngine(backend=ProcessExecutionBackend())` pickles every request: use
+  module-level parser classes and an `if __name__ == "__main__":` guard.
+  Unpicklable requests raise `ExecutionError`.
+- `ParseEngine(timeout=...)` raises `TimeoutError` but does not stop work
+  already running in a thread or process.
 - `MixedContentParser` downloads tree-sitter grammars on first use. For
   offline deployments, run `await TreeSitterCodeDetector().prepare()` while
   building the image, or pass `code_detector=None`.
@@ -137,6 +151,9 @@ from parsefabric.patterns import RegexPattern
   backends, partitioning and distributed runtimes.
 - [references/observability.md](references/observability.md): lifecycle
   events, OpenTelemetry and structlog.
+- [references/provenance.md](references/provenance.md): provenance records,
+  strict mode, and the agxai adapter with application-owned stores and
+  plugins.
 - [references/summaries.md](references/summaries.md): checked summaries,
   language models and LangChain.
 - [references/troubleshooting.md](references/troubleshooting.md): symptoms,

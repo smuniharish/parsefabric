@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 import semantic_llm
 
-from parsefabric import ParseContext
+from parsefabric import MaterializeRequest, ParseContext, ParseRequest
 from parsefabric.engine import ParseEngine
 from parsefabric.errors import ParseError, SummaryValidationError
 from parsefabric.serialization import dumps_result, loads_result
@@ -99,10 +99,12 @@ async def test_final_summary_uses_source_facts_not_semantic_claims() -> None:
     ]
     assert fence_positions == [12, 14]
     restored = await ParseEngine().materialize(
-        semantic_llm.IncidentSemanticParser(model),
-        semantic_llm.SOURCE.read_text(encoding="utf-8"),
-        semantic_aggregates,
-        ParseContext(source_id=semantic_llm.SOURCE.name),
+        MaterializeRequest(
+            parser=semantic_llm.IncidentSemanticParser(model),
+            source=semantic_llm.SOURCE.read_text(encoding="utf-8"),
+            aggregates=semantic_aggregates,
+            context=ParseContext(source_id=semantic_llm.SOURCE.name),
+        )
     )
     assert restored == result.events
     assert len(capture.messages) == 5
@@ -121,7 +123,7 @@ async def test_semantic_events_are_retained_without_reinvoking_the_model() -> No
     parser = semantic_llm.IncidentSemanticParser(model)
     source = "ERROR database timeout\nINFO recovered\n"
     context = ParseContext(source_id="incident", source_offset=9)
-    result = await ParseEngine().parse(parser, source, context)
+    result = await ParseEngine().parse(ParseRequest(parser=parser, source=source, context=context))
     assert not parser.capabilities.deterministic
     assert not parser.capabilities.parallel_safe
     assert result.llm_result is None
@@ -136,7 +138,10 @@ async def test_semantic_events_are_retained_without_reinvoking_the_model() -> No
     assert event.evidence.parser_name == "semantic-incident"
     aggregates = await parser.aggregate(result.events)
     assert aggregates[0].retains_events
-    assert await ParseEngine().materialize(parser, source, aggregates, context) == result.events
+    restored = await ParseEngine().materialize(
+        MaterializeRequest(parser=parser, source=source, aggregates=aggregates, context=context)
+    )
+    assert restored == result.events
     assert model.i == 3
     assert loads_result(dumps_result(result)) == result
 

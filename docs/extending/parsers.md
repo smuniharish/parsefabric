@@ -7,9 +7,13 @@ free.
 
 | Base class | Implement | Use it for |
 | --- | --- | --- |
-| `Parser` | `name`, `version`, `capabilities`, `async parse(source, context)` | Any format, with the capabilities you can promise |
-| `AsyncParser` | `async parse(source, context)`; pass `name` and `version` | Parsing that awaits I/O, such as a service call |
-| `SemanticParser` | `async parse(source, context)`; pass `name`, `version` and an optional `model` | Interpretation by a [language model](language-models.md) or other non-reproducible logic |
+| `Parser` | `name`, `version`, `capabilities`, `async parse(source, *, context=None)` | Any format, with the capabilities you can promise, including parsing that awaits I/O |
+| `DeterministicParser` | Pass patterns, `name` and `version` | Line-by-line pattern matching; see [custom parsers](../guide/custom-parsers.md#build-a-parser-from-patterns) |
+| `SemanticParser` | `async parse(source, *, context=None)`; pass `name`, `version` and an optional `model` | Service calls, a [language model](language-models.md) or other non-reproducible logic |
+
+`parse` is a coroutine on every parser, so any parser can await a service
+without blocking the event loop. `context` is keyword-only: call
+`await parser.parse(text, context=context)`.
 
 Declare only the [capabilities](../guide/custom-parsers.md#capabilities) the
 parser really has: the engine relies on them to schedule concurrent and
@@ -29,11 +33,14 @@ import asyncio
 import json
 
 from parsefabric import (
+    AggregateRequest,
     Evidence,
+    MaterializeRequest,
     ParseContext,
     ParsedEvent,
     ParseEngine,
     Parser,
+    ParseRequest,
     ParserCapabilities,
     ParseResult,
 )
@@ -68,7 +75,7 @@ class AccessLogParser(Parser):
     def capabilities(self) -> ParserCapabilities:
         return ParserCapabilities(deterministic=True, parallel_safe=True, aggregatable=True)
 
-    async def parse(self, source: object, context: ParseContext | None = None) -> ParseResult:
+    async def parse(self, source: object, *, context: ParseContext | None = None) -> ParseResult:
         if not isinstance(source, str):
             raise TypeError("access logs must be text")
         events: list[ParsedEvent] = []
@@ -84,12 +91,14 @@ async def main() -> None:
     engine = ParseEngine()
     parser = AccessLogParser()
     context = ParseContext(source_id="access.log")
-    result = await engine.parse(parser, ACCESS_LOG, context)
+    result = await engine.parse(ParseRequest(parser=parser, source=ACCESS_LOG, context=context))
     for event in result.events:
         print(event.evidence.line_number, event.severity, event.attributes)
 
-    aggregates = await engine.aggregate(parser, result.events)
-    restored = await engine.materialize(parser, ACCESS_LOG, aggregates, context)
+    aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
+    restored = await engine.materialize(
+        MaterializeRequest(parser=parser, source=ACCESS_LOG, aggregates=aggregates, context=context)
+    )
     print("rebuilt from line positions:", restored == result.events)
 
 
@@ -111,11 +120,11 @@ line positions. To aggregate differently, override `build_aggregator`; see
 
 ## Parsers that call services or models
 
-Derive from `AsyncParser` when parsing awaits I/O, such as a service call, and
-from `SemanticParser` when a model or other non-reproducible logic interprets
-the input. Both take `name` and `version` and only require `parse`. Their
-capabilities make no promises about determinism or concurrency, so
-aggregation retains every event and `materialize` needs no source:
+Derive from `SemanticParser` when a service, a model or other
+non-reproducible logic interprets the input. It takes `name`, `version` and
+an optional `model`, and only requires `parse`. Its capabilities make no
+promises about determinism or concurrency, so aggregation retains every event
+and `materialize` needs no source:
 
 ```python
 --8<--
@@ -137,12 +146,14 @@ For a complete statement parser built on SQLGlot, see
 ```python
 import asyncio
 
+from parsefabric import ParseRequest
 from parsefabric.builtins import ApplicationLogParser
 from parsefabric.testing import check_parser
 
 
 async def main() -> None:
-    result = await check_parser(ApplicationLogParser(), "db timeout\nservice down\n")
+    request = ParseRequest(parser=ApplicationLogParser(), source="db timeout\nservice down\n")
+    result = await check_parser(request)
     print(len(result.events), "events passed the parser contract")
 
 
@@ -153,7 +164,7 @@ asyncio.run(main())
 2 events passed the parser contract
 ```
 
-`check_parser` parses the sample through the engine, checks that the result
+`check_parser(request)` parses the request through the engine, checks that the result
 survives a JSON round trip and that a deterministic parser repeats itself,
 and, for an aggregatable parser, aggregates the events and materializes them
 back. See [Test your extensions](testing.md).

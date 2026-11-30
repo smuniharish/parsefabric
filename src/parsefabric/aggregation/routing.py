@@ -103,6 +103,7 @@ class RoutingAggregator(Aggregator[Aggregate]):
     async def materialize(
         self,
         aggregates: Sequence[Aggregate],
+        *,
         events: Sequence[ParsedEvent] | None = None,
     ) -> tuple[ParsedEvent, ...]:
         """Materialize each partition with its own aggregator, in source order."""
@@ -121,7 +122,7 @@ class RoutingAggregator(Aggregator[Aggregate]):
             partitions.append(
                 await aggregator.materialize(
                     grouped.get(key, ()),
-                    given.get(key, []) if aggregator.requires_source else None,
+                    events=given.get(key, []) if aggregator.requires_source else None,
                 )
             )
             from_source = from_source and aggregator.requires_source

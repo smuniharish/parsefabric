@@ -1,12 +1,13 @@
 """ParseFabric: composable parsers with traceable, losslessly aggregated evidence.
 
-The package root exports the engine, the result models, the parser
-contracts, aggregation types, the language-model contract and errors.
+The package root exports the engine, its request objects, the result
+models, the parser contracts, aggregation types, the provenance and
+language-model contracts and errors.
 Built-in parsers live in `parsefabric.builtins`, patterns in
 `parsefabric.patterns`, execution backends in `parsefabric.execution`,
 lifecycle sinks in `parsefabric.observability`, partitioners in
 `parsefabric.partitioning`, summaries in `parsefabric.summarization` and
-framework adapters in `parsefabric.integrations`.
+framework and provenance adapters in `parsefabric.integrations`.
 """
 
 from importlib.metadata import version
@@ -29,10 +30,12 @@ from parsefabric.errors import (
     CapabilityError,
     ConfigurationError,
     DuplicateParserError,
+    ExecutionError,
     IntegrityError,
     ParseError,
     ParseFabricError,
     ParseIssue,
+    ProvenanceError,
     RegistryError,
     SerializationError,
     SummaryValidationError,
@@ -45,7 +48,16 @@ from parsefabric.models import (
     ParseResult,
     PatternStatistic,
 )
-from parsefabric.parser import AsyncParser, DeterministicParser, Parser, SemanticParser
+from parsefabric.parser import DeterministicParser, Parser, SemanticParser
+from parsefabric.provenance import ProvenanceRecord, ProvenanceRecorder
+from parsefabric.requests import (
+    AggregateRequest,
+    BatchParseRequest,
+    MaterializeRequest,
+    MergeRequest,
+    ParseInput,
+    ParseRequest,
+)
 
 __version__ = version("parsefabric")
 
@@ -53,8 +65,9 @@ __all__ = [
     "MAX_JSON_DEPTH",
     "Aggregate",
     "AggregateCodec",
+    "AggregateRequest",
     "Aggregator",
-    "AsyncParser",
+    "BatchParseRequest",
     "CapabilityError",
     "ChatMessage",
     "CompressionMetrics",
@@ -67,19 +80,27 @@ __all__ = [
     "EvidenceCodec",
     "EvidenceEntry",
     "EvidenceGroup",
+    "ExecutionError",
     "IntegrityError",
     "JSONCodec",
     "LanguageModel",
+    "MaterializeRequest",
+    "MergeRequest",
     "ParseContext",
     "ParseEngine",
     "ParseError",
     "ParseFabricError",
+    "ParseInput",
     "ParseIssue",
+    "ParseRequest",
     "ParseResult",
     "ParsedEvent",
     "Parser",
     "ParserCapabilities",
     "PatternStatistic",
+    "ProvenanceError",
+    "ProvenanceRecord",
+    "ProvenanceRecorder",
     "RegistryError",
     "RoutingAggregator",
     "SemanticParser",

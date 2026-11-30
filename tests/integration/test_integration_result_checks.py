@@ -25,7 +25,7 @@ async def test_remote_results_reconstruct_exact_ordered_evidence(
         partition_id="part-2",
         source_offset=27,
     )
-    result = await parser.parse(source, context)
+    result = await parser.parse(source, context=context)
     verify_materialization(parser, source, context, result)
 
 
@@ -38,6 +38,6 @@ async def test_materialization_verifier_rejects_missing_events(
     monkeypatch.setattr(ParseEngine, "materialize", missing)
     parser = mixed_parser()
     context = ParseContext(source_id="sample.txt")
-    result = await parser.parse(MIXED_SOURCE, context)
+    result = await parser.parse(MIXED_SOURCE, context=context)
     with pytest.raises(AssertionError, match="aggregation/materialization differs"):
         verify_materialization(parser, MIXED_SOURCE, context, result)

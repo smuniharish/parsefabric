@@ -55,7 +55,7 @@ all. To extend them, start from `default_patterns()`:
 import asyncio
 import re
 
-from parsefabric import ParseEngine
+from parsefabric import ParseEngine, ParseRequest
 from parsefabric.builtins import ApplicationLogParser
 from parsefabric.builtins.application_log import default_patterns
 from parsefabric.patterns import RegexPattern
@@ -75,7 +75,8 @@ parser = ApplicationLogParser(
 
 
 async def main() -> None:
-    result = await ParseEngine().parse(parser, "write failed: No space left on device /dev/sdb1\n")
+    source = "write failed: No space left on device /dev/sdb1\n"
+    result = await ParseEngine().parse(ParseRequest(parser=parser, source=source))
     for event in result.events:
         print(event.event_type, event.severity, event.attributes)
 
@@ -103,7 +104,7 @@ Pass `line_pattern` for another layout. It must define the named groups `at`,
 ```python
 import asyncio
 
-from parsefabric import ParseEngine
+from parsefabric import ParseEngine, ParseRequest
 from parsefabric.builtins import TimestampedLogParser
 
 parser = TimestampedLogParser(
@@ -112,7 +113,8 @@ parser = TimestampedLogParser(
 
 
 async def main() -> None:
-    result = await ParseEngine().parse(parser, "[2026-10-01T08:00:03+00:00] ERROR: disk failing\n")
+    source = "[2026-10-01T08:00:03+00:00] ERROR: disk failing\n"
+    result = await ParseEngine().parse(ParseRequest(parser=parser, source=source))
     (event,) = result.events
     print(event.timestamp.isoformat(), event.severity, event.attributes["message"])
 

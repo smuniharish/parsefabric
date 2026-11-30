@@ -56,7 +56,7 @@ async def _parse(source: str, options: PlaygroundOptions) -> ParseRun:
         aggregates,
         compact,
         await engine.serialize(aggregates, indent=2),
-        await measure_compression(source, compact),
+        await measure_compression(source, output=compact),
     )
 
 

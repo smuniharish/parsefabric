@@ -12,6 +12,7 @@ from parsefabric.engine import ParseEngine
 from parsefabric.errors import CapabilityError, ParseError
 from parsefabric.models import ParseContext
 from parsefabric.patterns import RegexPattern
+from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
 from tests.support.grouped import rows
 
 SOURCE = "\n".join(
@@ -34,8 +35,8 @@ async def test_logs_group_by_level_and_message_and_keep_timestamps() -> None:
     parser = TimestampedLogParser()
     context = ParseContext(source_id="app.log", source_offset=9)
     engine = ParseEngine()
-    result = await engine.parse(parser, SOURCE, context)
-    (document,) = await engine.aggregate(parser, result.events)
+    result = await engine.parse(ParseRequest(parser=parser, source=SOURCE, context=context))
+    (document,) = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
     assert document.event_type == "log"
     assert document.count == 10
     assert (document.source_id, document.parser_name) == ("app.log", "timestamped-log")
@@ -50,7 +51,9 @@ async def test_logs_group_by_level_and_message_and_keep_timestamps() -> None:
     assert document.last_seen.isoformat() == "2026-10-10T10:10:19+00:00"
     assert result.events[6].evidence.line_number == 7
     assert result.events[0].evidence.start_offset == 9
-    restored = await engine.materialize(parser, SOURCE, (document,), context)
+    restored = await engine.materialize(
+        MaterializeRequest(parser=parser, source=SOURCE, aggregates=(document,), context=context)
+    )
     assert restored == result.events
     assert restored[6].attributes["message"] == "timeout"
     assert not parser.capabilities.partitionable
@@ -63,7 +66,7 @@ async def test_dependent_log_references_round_trip_event_attributes() -> None:
     )
     parser = TimestampedLogParser()
     context = ParseContext(source_id="incident-mixed.log")
-    result = await parser.parse(source, context)
+    result = await parser.parse(source, context=context)
     (document,) = await parser.aggregate(result.events)
     assert rows(document) == [("ERROR", "api database timeout on node-01", "1,2", 2)]
     assert all("raw_message" not in event.attributes for event in result.events)
@@ -73,7 +76,9 @@ async def test_dependent_log_references_round_trip_event_attributes() -> None:
         .rstrip("\n")
         for event in result.events
     ] == source.splitlines()
-    restored = await ParseEngine().materialize(parser, source, (document,), context)
+    restored = await ParseEngine().materialize(
+        MaterializeRequest(parser=parser, source=source, aggregates=(document,), context=context)
+    )
     assert restored == result.events
     assert [event.attributes["message"] for event in restored] == [
         "api database timeout on node-01",
@@ -98,9 +103,13 @@ async def test_large_mixed_fixture_routes_logs_into_one_grouped_aggregate(
     source = example_data("incident-mixed.log")
     log_parser = TimestampedLogParser()
     mixed = MixedContentParser(routes=[(RegexPattern("log-line", r"^\d{4}-"), log_parser)])
-    result = await ParseEngine().parse(mixed, source, ParseContext(source_id="incident-mixed.log"))
+    result = await ParseEngine().parse(
+        ParseRequest(
+            parser=mixed, source=source, context=ParseContext(source_id="incident-mixed.log")
+        )
+    )
     logs = tuple(event for event in result.events if event.evidence.parser_name == log_parser.name)
-    (document,) = await ParseEngine().aggregate(log_parser, logs)
+    (document,) = await ParseEngine().aggregate(AggregateRequest(parser=log_parser, events=logs))
     assert document.count == 510
     assert (document.source_id, document.parser_name) == (
         "incident-mixed.log",
@@ -122,7 +131,7 @@ async def test_filtered_logs_keep_source_positions() -> None:
         "operator note\n"
         "2026-10-10T10:10:11+00:00 ERROR timeout"
     )
-    result = await mixed.parse(source, ParseContext(source_id="incident.log"))
+    result = await mixed.parse(source, context=ParseContext(source_id="incident.log"))
     (document,) = await logs.aggregate(
         event for event in result.events if event.evidence.parser_name == logs.name
     )
@@ -159,7 +168,7 @@ async def test_custom_log_format_is_configurable_in_mixed_routes() -> None:
         await TimestampedLogParser().parse(source.splitlines()[0])
     mixed = MixedContentParser(routes=[(RegexPattern("custom-log", r"^\["), logs)])
     context = ParseContext(source_id="custom.log")
-    result = await mixed.parse(source, context)
+    result = await mixed.parse(source, context=context)
     assert [event.evidence.line_number for event in result.events] == [1, 2, 3, 4]
     assert [event.attributes.get("message") for event in result.events] == [
         "queue lag",
@@ -172,7 +181,9 @@ async def test_custom_log_format_is_configurable_in_mixed_routes() -> None:
         ("log", [("ERROR", "queue lag", "1,2,4", 3)]),
         ("other", [(None, {"text": '{"state":"investigating"}'}, "3", 1)]),
     ]
-    restored = await ParseEngine().materialize(mixed, source, documents, context)
+    restored = await ParseEngine().materialize(
+        MaterializeRequest(parser=mixed, source=source, aggregates=documents, context=context)
+    )
     assert restored == result.events
     assert [event.attributes["message"] for event in restored if "message" in event.attributes] == [
         "queue lag",
