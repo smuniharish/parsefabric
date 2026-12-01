@@ -56,7 +56,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-agxai = ["agxai>=2.0.0,<3"]
+agxai = ["agxai>=2.0.1,<3"]
 langchain = ["langchain-core>=1.8.5,<2"]
 all = ["parsefabric[agxai,langchain]"]
 
@@ -69,7 +69,7 @@ Repository = "https://github.com/smuniharish/parsefabric"
 
 [dependency-groups]
 test = [
-  "agxai>=2.0.0,<3",
+  "agxai>=2.0.1,<3",
   "hypothesis>=6.170.26",
   "opentelemetry-sdk>=1.45.2,<2",
   "pytest>=9.2.0",

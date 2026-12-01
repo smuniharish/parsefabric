@@ -116,13 +116,19 @@ failure, the run is marked failed. A cancelled recording after a failed
 parse is marked cancelled, with the parse failure retained.
 
 The engine records after parsing, so a parse cancelled before it produces an
-outcome does not start a recorder-owned run. If agxai cannot return a run
-handle from `start_run`, the recorder cannot finish that run. A `finish_run`
-failure is surfaced under the provenance policy; agxai may already have
-updated the in-memory status before a store or provider fails, and persistence
-then depends on the configured downstream components. A cancellation that
-arrives after finalization starts is propagated after that attempt finishes;
-it cannot change the status already selected for the run.
+outcome does not start a recorder-owned run. If `start_run` raises, agxai does
+not return or collect the run. If its initial execution was written before a
+later startup failure, agxai attempts to mark it failed; if that cleanup write
+also fails, agxai logs a warning and the stored execution may remain running.
+
+During finalization, agxai writes the terminal execution before updating the
+in-memory run or emitting its terminal event. If that execution write fails,
+the run remains running and no terminal event is emitted. Callers that
+collect the run can retry finalization with the appropriate outcome after the
+store recovers. A later event or provider failure can occur after the run is
+terminal. Component write success is not itself a durability guarantee. A
+cancellation that arrives after finalization starts is propagated after that
+attempt finishes; it cannot change the status already selected for the run.
 
 You can also make a run current yourself, to group a batch of parses:
 
@@ -170,7 +176,7 @@ agxai and is made by your application on the `XAIRuntime`:
 | To choose | Configure on agxai |
 | --- | --- |
 | Where runs, links and events are stored | `runtime.register(ProvenanceStore, MyStore())`; the default is `InMemoryProvenanceStore` |
-| Where canonical events are exported | `runtime.register(ObservabilityProvider, provider)` with `OpenTelemetryObservability`, `LangfuseObservability`, `LangSmithObservability` or your own; the default is `NoOpObservability` |
+| Where canonical events are exported | `runtime.register(ObservabilityProvider, provider)` with `OpenTelemetryObservability`, `LangfuseObservability` or your own; the default is `NoOpObservability` |
 | Which events are captured | `runtime.register(CapturePolicy, policy)`; the default is `DefaultCapturePolicy` |
 | Who receives evidence as it is recorded | `XAIRuntime(plugins=(MyPlugin(),))` with `XAIPlugin` subclasses |
 | What happens when a store or plugin fails | `XAIRuntime(XAIConfig(failure_mode=...))` with `FailureMode.FAIL_OPEN` (the default), `FAIL_CLOSED` or `STRICT` |
@@ -203,8 +209,9 @@ Two failure policies apply, one on each side of the boundary:
 
 - agxai's `failure_mode` decides whether a failing store, provider or plugin
   raises out of the recorder. Under `FAIL_OPEN`, agxai logs the failure and
-  keeps it in `runtime.errors` instead; the run may be completed because
-  agxai did not raise the downstream failure.
+  keeps it in `runtime.errors` instead. A failed terminal execution write
+  still leaves the run running; other swallowed failures may be followed by
+  a successful finalization.
 - ParseFabric's `strict_provenance` decides what a raising recorder does to
   the parse: log it (the default) or raise `ProvenanceError`. See
   [best effort or strict](../guide/provenance.md#best-effort-or-strict).
