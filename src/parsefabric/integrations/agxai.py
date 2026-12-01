@@ -5,8 +5,8 @@ Requires ``pip install "parsefabric[agxai]"``.
 `AgxaiProvenanceRecorder` translates every `ProvenanceRecord` into agxai
 evidence and provenance links on an application-owned ``agxai.XAIRuntime``.
 ParseFabric never chooses agxai's downstream components: the provenance
-store, the observability provider (Langfuse, LangSmith, OpenTelemetry or
-none), the capture policy, the plugins and the failure mode are all
+store, the observability provider (Langfuse, OpenTelemetry, a custom provider
+or none), the capture policy, the plugins and the failure mode are all
 configured on the runtime, for example with ``runtime.register(
 ProvenanceStore, MyStore())``.
 """

@@ -25,6 +25,7 @@ from agxai import (
     XAIPlugin,
     XAIRuntime,
 )
+from agxai.core import ExecutionCompletedEvent, ExecutionStartedEvent
 
 from parsefabric import ParseContext, ParsedEvent, ParseResult, ProvenanceError, ProvenanceRecord
 from parsefabric.engine import ParseEngine
@@ -120,9 +121,13 @@ class _BlockingStartStore(InMemoryProvenanceStore):
 
 
 class _FailingFinishStore(InMemoryProvenanceStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self.failing = True
+
     @override
     async def write(self, item: object) -> None:
-        if isinstance(item, Execution) and item.ended_at is not None:
+        if self.failing and isinstance(item, Execution) and item.ended_at is not None:
             raise OSError("terminal write failed")
         # pyrefly: ignore[bad-argument-type]
         await super().write(item)
@@ -347,9 +352,13 @@ async def test_fail_closed_runtime_failure_is_logged_by_a_best_effort_engine(
 ) -> None:
     runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
     runtime.register(ProvenanceStore, _RecordingStore(failing=True))
-    with caplog.at_level(logging.ERROR, logger="parsefabric.provenance"):
+    with (
+        runtime.collect_runs() as runs,
+        caplog.at_level(logging.ERROR, logger="parsefabric.provenance"),
+    ):
         result = await _parse(AgxaiProvenanceRecorder(runtime))
     assert len(result.events) == 2
+    assert runs == []
     (entry,) = [item for item in caplog.records if item.name == "parsefabric.provenance"]
     assert isinstance(entry.exc_info, tuple)
     assert isinstance(entry.exc_info[1], XAIInstrumentationError)
@@ -358,9 +367,56 @@ async def test_fail_closed_runtime_failure_is_logged_by_a_best_effort_engine(
 async def test_fail_closed_runtime_failure_raises_for_a_strict_engine() -> None:
     runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
     runtime.register(ProvenanceStore, _RecordingStore(failing=True))
-    with pytest.raises(ProvenanceError) as raised:
+    with runtime.collect_runs() as runs, pytest.raises(ProvenanceError) as raised:
         await _parse(AgxaiProvenanceRecorder(runtime), strict_provenance=True)
     assert isinstance(raised.value.__cause__, XAIInstrumentationError)
+    assert runs == []
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_start_event_failure_attempts_to_terminalize_the_execution(
+    cleanup_fails: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    class FailStartedEventStore(_RecordingStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.execution: Execution | None = None
+
+        @override
+        async def write(self, item: object) -> None:
+            if isinstance(item, ExecutionStartedEvent):
+                raise OSError("start event failed")
+            if (
+                cleanup_fails
+                and isinstance(item, Execution)
+                and item.status is ExecutionStatus.FAILED
+            ):
+                raise OSError("cleanup write failed")
+            await super().write(item)
+            if isinstance(item, Execution):
+                self.execution = item
+
+    store = FailStartedEventStore()
+    runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
+    runtime.register(ProvenanceStore, store)
+    with (
+        runtime.collect_runs() as runs,
+        caplog.at_level(logging.WARNING, logger="agxai.runtime.runtime"),
+        pytest.raises(ProvenanceError) as raised,
+    ):
+        await _parse(AgxaiProvenanceRecorder(runtime), strict_provenance=True)
+    assert runs == []
+    assert isinstance(raised.value.__cause__, XAIInstrumentationError)
+    assert isinstance(raised.value.__cause__.__cause__, OSError)
+    assert str(raised.value.__cause__.__cause__) == "start event failed"
+    assert ("could not persist failed startup state" in caplog.text) is cleanup_fails
+    execution = store.execution
+    assert execution is not None
+    expected = ExecutionStatus.RUNNING if cleanup_fails else ExecutionStatus.FAILED
+    assert execution.status is expected
+    stored = await store.get(str(execution.id), context=execution.context)
+    assert isinstance(stored, Execution)
+    assert stored.status is expected
 
 
 async def test_strict_runtime_without_a_plugin_rejects_evidence() -> None:
@@ -418,12 +474,17 @@ async def test_fail_closed_plugin_failure_marks_the_run_failed() -> None:
 
 
 @pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("failure_mode", [FailureMode.FAIL_CLOSED, FailureMode.STRICT])
 async def test_terminal_store_failure_respects_the_engine_policy(
-    strict: bool, caplog: pytest.LogCaptureFixture
+    strict: bool, failure_mode: FailureMode, caplog: pytest.LogCaptureFixture
 ) -> None:
-    runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
-    runtime.register(ProvenanceStore, _FailingFinishStore())
-    with caplog.at_level(logging.ERROR, logger="parsefabric.provenance"):
+    runtime = XAIRuntime(XAIConfig(failure_mode=failure_mode), plugins=(_Plugin(),))
+    store = _FailingFinishStore()
+    runtime.register(ProvenanceStore, store)
+    with (
+        runtime.collect_runs() as runs,
+        caplog.at_level(logging.ERROR, logger="parsefabric.provenance"),
+    ):
         if strict:
             with pytest.raises(ProvenanceError) as raised:
                 await _parse(AgxaiProvenanceRecorder(runtime), strict_provenance=True)
@@ -436,6 +497,62 @@ async def test_terminal_store_failure_respects_the_engine_policy(
     assert isinstance(failure, XAIInstrumentationError)
     assert isinstance(failure.__cause__, OSError)
     assert str(failure.__cause__) == "terminal write failed"
+    (run,) = runs
+    assert run.execution.status is ExecutionStatus.RUNNING
+    assert run.execution.ended_at is None
+    stored = await store.get(str(run.execution.id), context=run.execution.context)
+    assert isinstance(stored, Execution)
+    assert stored.status is ExecutionStatus.RUNNING
+
+
+async def test_fail_open_terminal_write_can_be_retried_after_recovery() -> None:
+    store = _FailingFinishStore()
+    runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_OPEN))
+    runtime.register(ProvenanceStore, store)
+    with runtime.collect_runs() as runs:
+        assert (await _parse(AgxaiProvenanceRecorder(runtime), strict_provenance=True)).events
+    (run,) = runs
+    assert run.execution.status is ExecutionStatus.RUNNING
+    assert run.execution.ended_at is None
+    assert isinstance(runtime.errors[-1], OSError)
+    context = run.execution.context
+    events = StoreFilter(
+        application_id=context.application_id,
+        tenant_id=context.tenant_id,
+        run_id=context.run_id,
+        item_type=ExecutionCompletedEvent,
+    )
+    assert [item async for item in store.query(events)] == []
+    store.failing = False
+    await runtime.finish_run(run)
+    (retried,) = runs
+    assert retried.execution.status is ExecutionStatus.COMPLETED
+    stored = await store.get(str(retried.execution.id), context=context)
+    assert isinstance(stored, Execution)
+    assert stored.status is ExecutionStatus.COMPLETED
+    assert len([item async for item in store.query(events)]) == 1
+
+
+async def test_terminal_event_failure_follows_a_persisted_terminal_execution() -> None:
+    class FailCompletedEventStore(_RecordingStore):
+        @override
+        async def write(self, item: object) -> None:
+            if isinstance(item, ExecutionCompletedEvent):
+                raise OSError("completion event failed")
+            await super().write(item)
+
+    store = FailCompletedEventStore()
+    runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
+    runtime.register(ProvenanceStore, store)
+    with runtime.collect_runs() as runs, pytest.raises(ProvenanceError) as raised:
+        await _parse(AgxaiProvenanceRecorder(runtime), strict_provenance=True)
+    assert isinstance(raised.value.__cause__, XAIInstrumentationError)
+    assert isinstance(raised.value.__cause__.__cause__, OSError)
+    (run,) = runs
+    assert run.execution.status is ExecutionStatus.COMPLETED
+    stored = await store.get(str(run.execution.id), context=run.execution.context)
+    assert isinstance(stored, Execution)
+    assert stored.status is ExecutionStatus.COMPLETED
 
 
 async def test_parse_and_recording_failures_are_both_preserved(
