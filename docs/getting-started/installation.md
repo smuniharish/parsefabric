@@ -77,9 +77,10 @@ See [Observability](../guide/observability.md) for a complete setup.
 Code detection uses tree-sitter grammars from `tree-sitter-language-pack`.
 Grammars that are not yet on disk are **downloaded by
 `TreeSitterCodeDetector.prepare()`**, which runs in a worker thread before
-the detector's first detection, and cached in a per-user directory. For
-offline or locked-down deployments, download them ahead of time, for example
-while building a container image:
+the detector's first detection, and cached in a per-user directory. A failed
+download is retried with backoff, and a corrupt cached grammar manifest is
+discarded and fetched again. For offline or locked-down deployments,
+download them ahead of time, for example while building a container image:
 
 ```bash
 python -c "import tree_sitter_language_pack as t; t.download(['python', 'javascript', 'typescript', 'java', 'go', 'rust', 'c', 'cpp', 'sql'])"
