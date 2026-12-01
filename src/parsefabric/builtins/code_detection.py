@@ -10,9 +10,11 @@ several grammars, so they are not code on their own.
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from abc import ABC, abstractmethod
 from collections import OrderedDict
+from pathlib import Path
 from typing import TYPE_CHECKING, override
 
 import tree_sitter_language_pack as language_pack
@@ -58,6 +60,23 @@ _WEAK = frozenset({"labeled_statement", "empty_statement", "expression_statement
 _CALLS = frozenset({"call", "call_expression"})
 _ASSIGNMENTS = frozenset({"assignment", "assignment_expression", "assignment_statement"})
 _COMMENTS = frozenset({"comment", "line_comment", "block_comment"})
+_PREFETCH_ATTEMPTS = 3
+_PREFETCH_BACKOFF = 1.0
+
+
+def _discard_corrupt_manifest() -> None:
+    # The pack caches the release manifest beside its grammar directory and
+    # rereads it on every download, so a truncated or error-page response would
+    # otherwise fail all later attempts.
+    manifest = Path(language_pack.cache_dir()).parent / "manifest.json"
+    try:
+        json.loads(manifest.read_bytes())
+    except FileNotFoundError:
+        return
+    except ValueError:
+        manifest.unlink(missing_ok=True)
+
+
 _SQL_STATEMENTS = frozenset(
     {
         "select",
@@ -190,10 +209,28 @@ class TreeSitterCodeDetector(CodeDetector):
 
     @override
     async def prepare(self) -> None:
-        """Download missing grammars in a worker thread; later calls return at once."""
-        if not self._prepared:
-            await asyncio.to_thread(language_pack.prefetch, list(self._languages))
-            self._prepared = True
+        """Download missing grammars in a worker thread; later calls return at once.
+
+        A failed download is retried with exponential backoff, discarding a
+        corrupt cached grammar manifest first so it is fetched again.
+
+        Raises:
+            tree_sitter_language_pack.Error: If every attempt fails.
+        """
+        if self._prepared:
+            return
+        languages = list(self._languages)
+        for attempt in range(_PREFETCH_ATTEMPTS - 1):
+            try:
+                await asyncio.to_thread(language_pack.prefetch, languages)
+            except language_pack.Error:
+                await asyncio.to_thread(_discard_corrupt_manifest)
+                await asyncio.sleep(_PREFETCH_BACKOFF * 2**attempt)
+            else:
+                break
+        else:
+            await asyncio.to_thread(language_pack.prefetch, languages)
+        self._prepared = True
 
     @property
     def languages(self) -> tuple[str, ...]:

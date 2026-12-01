@@ -18,6 +18,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Finish recorder-owned agxai runs according to recording failures and
   cancellation, retaining related parse and finalization errors.
+- Retry failed code-detection grammar downloads with backoff, discarding a
+  corrupt cached grammar manifest so it is fetched again.
 
 ## [2.0.0]
 
