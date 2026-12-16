@@ -1,5 +1,5 @@
 # Flink runtime for examples/integrations/flink_job.py (see compose.yml).
-FROM flink:2.3.0-scala_2.12-java17
+FROM flink:2.3.1-scala_2.12-java17
 
 USER root
 RUN apt-get update \
@@ -11,7 +11,7 @@ RUN apt-get update \
 COPY pyproject.toml README.md LICENSE /opt/parsefabric/
 COPY src /opt/parsefabric/src
 RUN /opt/parsefabric-python/bin/pip install --no-cache-dir \
-    apache-flink==2.3.0 /opt/parsefabric
+    apache-flink==2.3.1 /opt/parsefabric
 
 ENV PATH="/opt/parsefabric-python/bin:${PATH}" \
     PYTHONPATH="/workspace" \

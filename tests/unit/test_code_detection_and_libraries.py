@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import pickle
+import threading
 from typing import TYPE_CHECKING
 
 import pytest
@@ -84,7 +85,13 @@ async def test_detector_prepares_grammars_once_in_a_worker_thread(
     from parsefabric.builtins import code_detection
 
     prefetched: list[list[str]] = []
-    monkeypatch.setattr(code_detection.language_pack, "prefetch", prefetched.append)
+    caller_thread = threading.get_ident()
+
+    def prefetch(_pack: object, languages: list[str]) -> None:
+        assert threading.get_ident() != caller_thread
+        prefetched.append(languages)
+
+    monkeypatch.setattr(code_detection.language_pack.Pack, "prefetch", prefetch)
     detector = TreeSitterCodeDetector(["python"])
     assert await detector.detect("   ") is None
     assert prefetched == []
@@ -106,13 +113,13 @@ async def test_detector_prepare_recovers_from_a_corrupt_grammar_manifest(
     manifest.write_text("\n<html>rate limited</html>")
     calls: list[list[str]] = []
 
-    def prefetch(languages: list[str]) -> None:
+    def prefetch(_pack: object, languages: list[str]) -> None:
         calls.append(languages)
         if manifest.exists():
             raise language_pack.Error("JSON parse error: expected value at line 2 column 1")
 
-    monkeypatch.setattr(language_pack, "cache_dir", lambda: str(libs))
-    monkeypatch.setattr(language_pack, "prefetch", prefetch)
+    monkeypatch.setattr(language_pack.Pack, "cache_dir", lambda _pack: str(libs))
+    monkeypatch.setattr(language_pack.Pack, "prefetch", prefetch)
     monkeypatch.setattr(code_detection, "_PREFETCH_BACKOFF", 0)
     detector = TreeSitterCodeDetector(["python"])
     await detector.prepare()
@@ -130,15 +137,15 @@ async def test_detector_prepare_raises_after_bounded_retries(
     language_pack = code_detection.language_pack
     calls: list[list[str]] = []
 
-    def prefetch(languages: list[str]) -> None:
+    def prefetch(_pack: object, languages: list[str]) -> None:
         calls.append(languages)
         if len(calls) == 2:
             manifest.write_text('{"version": "1"}')
         raise language_pack.DownloadError("offline")
 
     manifest = tmp_path / "manifest.json"
-    monkeypatch.setattr(language_pack, "cache_dir", lambda: str(tmp_path / "libs"))
-    monkeypatch.setattr(language_pack, "prefetch", prefetch)
+    monkeypatch.setattr(language_pack.Pack, "cache_dir", lambda _pack: str(tmp_path / "libs"))
+    monkeypatch.setattr(language_pack.Pack, "prefetch", prefetch)
     monkeypatch.setattr(code_detection, "_PREFETCH_BACKOFF", 0)
     detector = TreeSitterCodeDetector(["python"])
     with pytest.raises(language_pack.DownloadError, match="offline"):

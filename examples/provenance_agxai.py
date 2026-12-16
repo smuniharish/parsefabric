@@ -23,6 +23,7 @@ from agxai import (
     ProvenanceStore,
     SemanticArtifact,
     StoreFilter,
+    XAIConfig,
     XAIPlugin,
     XAIRuntime,
 )
@@ -45,8 +46,8 @@ CONTEXT = ParseContext(source_id="checkout.log")
 
 async def lineage_links(store: ProvenanceStore, runtime: XAIRuntime) -> list[ProvenanceLink]:
     query = StoreFilter(
-        application_id=runtime.application_id,
-        tenant_id=runtime.tenant_id,
+        application_id=runtime.config.application_id,
+        tenant_id=runtime.config.tenant_id,
         item_type=ProvenanceLink,
     )
     return [item async for item in store.query(query) if isinstance(item, ProvenanceLink)]
@@ -99,9 +100,10 @@ class EvidenceIndex(XAIPlugin):
 
 async def custom_components() -> None:
     index = EvidenceIndex()
-    runtime = XAIRuntime(application_id="checkout", plugins=(index,))
+    runtime = XAIRuntime(XAIConfig(application_id="checkout"))
+    runtime.plugins.add(index)
     store = AuditedStore()
-    runtime.register(ProvenanceStore, store)
+    runtime.register(store)
     try:
         recorder = AgxaiProvenanceRecorder(runtime, record_events=False)
         engine = ParseEngine(provenance=recorder)

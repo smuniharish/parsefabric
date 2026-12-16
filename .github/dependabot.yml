@@ -4,17 +4,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    # Raise lower bounds, so every dependency stays on its latest stable release.
-    versioning-strategy: increase
-    groups:
-      python-minor-and-patch:
-        patterns: ["*"]
-        update-types: [minor, patch]
+    # Keep scheduled version updates from creating branches.
+    open-pull-requests-limit: 0
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
-    groups:
-      github-actions:
-        patterns: ["*"]
+    open-pull-requests-limit: 0

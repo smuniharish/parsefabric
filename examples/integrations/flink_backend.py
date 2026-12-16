@@ -1,6 +1,6 @@
 """Opt-in bounded PyFlink DataStream job for allowlisted deterministic parsers.
 
-Install ``apache-flink==2.3.0`` in the Flink runtime, not in ParseFabric's base
+Install PyFlink in the matching Flink runtime, not in ParseFabric's base
 environment. Only versioned JSON records cross the DataStream boundary.
 """
 
@@ -21,7 +21,7 @@ from parsefabric.serialization import dumps_result, loads_result
 if TYPE_CHECKING:
     from pathlib import Path
 
-FLINK_VERSION = "2.3.0"
+FLINK_VERSION = "2.3.1"
 MAX_RECORDS = 32
 MAX_SOURCE_BYTES = 16_384
 MAX_JOB_BYTES = MAX_SOURCE_BYTES + 4096
@@ -157,7 +157,7 @@ def run_bounded_job(
             error.name is not None and error.name.startswith("pyflink.")
         ):
             raise RuntimeError(
-                "PyFlink is optional; install apache-flink==2.3.0 in the "
+                f"PyFlink is optional; install apache-flink=={FLINK_VERSION} in the "
                 "Flink runtime (see examples/integrations/README.md)"
             ) from error
         raise

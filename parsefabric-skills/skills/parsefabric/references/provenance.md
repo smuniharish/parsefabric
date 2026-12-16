@@ -69,10 +69,10 @@ them on the application's runtime:
 
 | To choose | Configure |
 | --- | --- |
-| Where lineage is stored | `runtime.register(ProvenanceStore, store)`; default `InMemoryProvenanceStore` |
-| Where events are exported | `runtime.register(ObservabilityProvider, provider)`, for example `OpenTelemetryObservability()`; default `NoOpObservability` |
-| Which events are captured | `runtime.register(CapturePolicy, policy)` |
-| Who receives evidence | `XAIRuntime(plugins=(plugin,))` with `XAIPlugin` subclasses |
+| Where lineage is stored | `runtime.register(store)` with a `ProvenanceStore`; default `InMemoryProvenanceStore` |
+| Where events are exported | `runtime.register(provider)`, for example `OpenTelemetryObservability()`; default `NoOpObservability` |
+| Which events are captured | `runtime.register(policy)` with a `CapturePolicy` |
+| Who receives evidence | `runtime.plugins.add(plugin)` with an `XAIPlugin` |
 | What a failing store or plugin does | `XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))`; default `FAIL_OPEN` |
 
 agxai's `failure_mode` decides whether a downstream failure reaches the

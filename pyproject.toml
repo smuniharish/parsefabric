@@ -1,5 +1,5 @@
 [build-system]
-requires = ["uv_build>=0.13.10,<0.14"]
+requires = ["uv_build>=0.13.16,<0.14"]
 build-backend = "uv_build"
 
 [project]
@@ -47,17 +47,17 @@ classifiers = [
 ]
 dependencies = [
   "jc>=1.26.3,<2",
-  "opentelemetry-api>=1.45.2,<2",
+  "opentelemetry-api>=1.46.1,<2",
   "pydantic>=2.14.4,<3",
   "structlog>=26.1.0",
   "tree-sitter>=0.27.0,<1",
-  "tree-sitter-language-pack>=1.28.0,<2",
+  "tree-sitter-language-pack>=2.2.0,<3",
   "typing-extensions>=4.16.0,<5",
 ]
 
 [project.optional-dependencies]
-agxai = ["agxai>=2.0.1,<3"]
-langchain = ["langchain-core>=1.8.5,<2"]
+agxai = ["agxai>=2.0.2,<3"]
+langchain = ["langchain-core>=1.9.5,<2"]
 all = ["parsefabric[agxai,langchain]"]
 
 [project.urls]
@@ -69,31 +69,31 @@ Repository = "https://github.com/smuniharish/parsefabric"
 
 [dependency-groups]
 test = [
-  "agxai>=2.0.1,<3",
-  "hypothesis>=6.170.26",
-  "opentelemetry-sdk>=1.45.2,<2",
+  "agxai>=2.0.2,<3",
+  "hypothesis>=6.176.1",
+  "opentelemetry-sdk>=1.46.1,<2",
   "pytest>=9.2.0",
   "pytest-asyncio>=1.5.0",
   "pytest-cov>=7.1.0",
   "skills-ref>=0.1.1,<1",
 ]
-lint = ["ruff>=0.17.6"]
-types = ["pyrefly>=1.5.0"]
+lint = ["ruff>=0.17.7"]
+types = ["pyrefly>=1.5.3"]
 docs = [
   "griffe-pydantic>=1.3.2,<2",
   "mkdocstrings-python>=2.0.11,<3",
-  "zensical>=0.1.4,<0.2",
+  "zensical>=0.1.6,<0.2",
 ]
 celery = ["celery[redis]>=5.7.0,<6"]
 examples = [
   { include-group = "celery" },
-  "langchain>=1.5.2,<2",
-  "langgraph>=1.2.24,<2",
-  "openai>=3.60.0,<4",
-  "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
-  "opentelemetry-sdk>=1.45.2,<2",
-  "sqlglot>=30.35.0,<31",
-  "streamlit>=1.67.0,<2",
+  "langchain>=1.7.0,<2",
+  "langgraph>=1.3.3,<2",
+  "openai>=3.70.0,<4",
+  "opentelemetry-exporter-otlp-proto-http>=1.46.1,<2",
+  "opentelemetry-sdk>=1.46.1,<2",
+  "sqlglot>=30.40.0,<31",
+  "streamlit>=1.68.0,<2",
 ]
 dev = [
   { include-group = "test" },
@@ -116,12 +116,7 @@ pythonpath = [".", "examples"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 xfail_strict = true
-filterwarnings = [
-  "error",
-  # langchain-core (the `langchain` extra and the `examples` group) pulls in langsmith, whose
-  # auto-loaded pytest plugin calls asyncio.iscoroutinefunction at import; Python 3.14+ warns.
-  "ignore:'asyncio.iscoroutinefunction':DeprecationWarning:langsmith",
-]
+filterwarnings = ["error"]
 markers = [
   "live: calls a real OpenAI-compatible model; requires the PARSEFABRIC_LLM_* environment variables",
   "slow: long-running soak, load or endurance checks",

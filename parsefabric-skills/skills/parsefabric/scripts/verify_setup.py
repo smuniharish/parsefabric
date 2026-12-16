@@ -22,18 +22,18 @@ from importlib import metadata
 
 REQUIRED: dict[str, tuple[tuple[int, ...], tuple[int, ...] | None]] = {
     "jc": ((1, 26, 3), (2,)),
-    "opentelemetry-api": ((1, 45, 2), (2,)),
+    "opentelemetry-api": ((1, 46, 1), (2,)),
     "pydantic": ((2, 14, 4), (3,)),
     "structlog": ((26, 1, 0), None),
     "tree-sitter": ((0, 27, 0), (1,)),
-    "tree-sitter-language-pack": ((1, 28, 0), (2,)),
+    "tree-sitter-language-pack": ((2, 2, 0), (3,)),
     "typing-extensions": ((4, 16, 0), (5,)),
 }
 LANGCHAIN: dict[str, tuple[tuple[int, ...], tuple[int, ...] | None]] = {
-    "langchain-core": ((1, 8, 5), (2,)),
+    "langchain-core": ((1, 9, 5), (2,)),
 }
 AGXAI: dict[str, tuple[tuple[int, ...], tuple[int, ...] | None]] = {
-    "agxai": ((2, 0, 1), (3,)),
+    "agxai": ((2, 0, 2), (3,)),
 }
 OPTIONAL = ("langgraph", "opentelemetry-sdk")
 LOG = (

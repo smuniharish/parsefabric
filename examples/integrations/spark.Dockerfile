@@ -11,7 +11,7 @@ ENV JAVA_HOME=/usr/lib/jvm/default-java \
 WORKDIR /workspace
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
-RUN pip install --no-cache-dir --root-user-action=ignore . "pyspark==4.2.0"
+RUN pip install --no-cache-dir --root-user-action=ignore . "pyspark==4.3.0"
 COPY examples/integrations ./examples/integrations
 
 CMD ["python", "-m", "examples.integrations.spark_example"]

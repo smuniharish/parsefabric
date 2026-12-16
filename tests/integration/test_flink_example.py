@@ -237,7 +237,7 @@ def test_missing_optional_pyflink_has_actionable_error(
         raise ModuleNotFoundError("No module named 'pyflink'", name="pyflink")
 
     monkeypatch.setattr(flink_backend, "import_module", unavailable)
-    with pytest.raises(RuntimeError, match=r"install apache-flink==2\.3\.0"):
+    with pytest.raises(RuntimeError, match=r"install apache-flink==2\.3\.1"):
         flink_backend.run_bounded_job([_record()], Path("unused-flink-output"))
 
 

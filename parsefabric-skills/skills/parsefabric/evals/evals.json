@@ -47,11 +47,11 @@
     {
       "id": 4,
       "prompt": "Our agent platform already uses agxai for explainability. Make every parsefabric parse in our ingest service show up as agxai evidence linked to the source file, and store the lineage in our own ProvenanceStore instead of memory. A failed lineage write must fail the ingest.",
-      "expected_output": "Installs parsefabric[agxai], builds an application-owned XAIRuntime with XAIConfig(failure_mode=FailureMode.FAIL_CLOSED), registers the custom store with runtime.register(ProvenanceStore, store), passes AgxaiProvenanceRecorder(runtime) as ParseEngine(provenance=..., strict_provenance=True), sets ParseContext(source_id=...) so the DERIVED_FROM link is written, and closes the runtime at shutdown.",
+      "expected_output": "Installs parsefabric[agxai], builds an application-owned XAIRuntime with XAIConfig(failure_mode=FailureMode.FAIL_CLOSED), registers a custom ProvenanceStore with runtime.register(store), passes AgxaiProvenanceRecorder(runtime) as ParseEngine(provenance=..., strict_provenance=True), sets ParseContext(source_id=...) so the DERIVED_FROM link is written, and closes the runtime at shutdown.",
       "files": [],
       "assertions": [
         "The recorder is AgxaiProvenanceRecorder from parsefabric.integrations.agxai, passed as ParseEngine(provenance=...)",
-        "The custom store is registered on the application's XAIRuntime with runtime.register(ProvenanceStore, ...), not inside parsefabric code",
+        "The custom ProvenanceStore is registered on the application's XAIRuntime with runtime.register(store), not inside parsefabric code",
         "strict_provenance=True and an agxai failure mode that raises (FAIL_CLOSED or STRICT) are both set",
         "Each parse context sets source_id so the source is linked to the parse evidence",
         "The application, not the recorder, closes the runtime",

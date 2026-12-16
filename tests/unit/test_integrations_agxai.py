@@ -14,11 +14,13 @@ from agxai import (
     Execution,
     ExecutionStatus,
     FailureMode,
+    FinishRunRequest,
     InMemoryProvenanceStore,
     ProvenanceLink,
-    ProvenanceStore,
+    RecordLookup,
     Run,
     SemanticArtifact,
+    StartRunRequest,
     StoreFilter,
     XAIConfig,
     XAIInstrumentationError,
@@ -161,12 +163,13 @@ def _record(*, error: Exception | None = None) -> ProvenanceRecord:
 async def test_parse_evidence_links_the_source_and_every_event() -> None:
     store = InMemoryProvenanceStore()
     runtime = XAIRuntime()
-    runtime.register(ProvenanceStore, store)
+    runtime.register(store)
     recorder = AgxaiProvenanceRecorder(runtime)
     assert recorder.runtime is runtime
     with runtime.collect_runs() as runs:
         result = await _parse(recorder)
     (run,) = runs
+    assert runtime.current_run is None
     assert run.execution.status is ExecutionStatus.COMPLETED
     assert run.execution.context.metadata == {
         "parsefabric_parser": "kv",
@@ -192,9 +195,10 @@ async def test_parse_evidence_links_the_source_and_every_event() -> None:
     assert "attributes" not in first.metadata
 
     context = run.execution.context
-    (into_parse,) = await store.parents(str(parse.id), context=context)
+    lookup = RecordLookup(entity_id=str(parse.id), context=context)
+    (into_parse,) = await store.parents(lookup)
     assert (str(into_parse.source_id), into_parse.relation) == ("app.log", DERIVED_FROM)
-    children = await store.children(str(parse.id), context=context)
+    children = await store.children(lookup)
     assert len(children) == len(events)
     assert {str(link.target_id) for link in children} == {str(item.id) for item in events}
     assert {link.relation for link in children} == {DERIVED_FROM}
@@ -223,7 +227,7 @@ async def test_event_attributes_are_sent_only_when_requested() -> None:
 async def test_record_events_false_records_only_the_parse() -> None:
     store = _RecordingStore()
     runtime = XAIRuntime()
-    runtime.register(ProvenanceStore, store)
+    runtime.register(store)
     with runtime.collect_runs() as runs:
         await _parse(AgxaiProvenanceRecorder(runtime, record_events=False))
     (run,) = runs
@@ -234,7 +238,7 @@ async def test_record_events_false_records_only_the_parse() -> None:
 async def test_parse_without_a_source_id_has_no_source_link() -> None:
     store = _RecordingStore()
     runtime = XAIRuntime()
-    runtime.register(ProvenanceStore, store)
+    runtime.register(store)
     engine = ParseEngine(provenance=AgxaiProvenanceRecorder(runtime))
     with runtime.collect_runs() as runs:
         await engine.parse(ParseRequest(parser=_Parser(), source="a=1"))
@@ -286,7 +290,7 @@ async def test_parses_inside_the_current_run_join_it() -> None:
     runtime = XAIRuntime()
     recorder = AgxaiProvenanceRecorder(runtime)
     with runtime.collect_runs() as runs:
-        run = await runtime.start_run()
+        run = await runtime.start_run(StartRunRequest())
         with runtime.activate_run(run):
             await _parse(recorder)
             with pytest.raises(ValueError, match="bad input"):
@@ -295,13 +299,14 @@ async def test_parses_inside_the_current_run_join_it() -> None:
     assert run.execution.ended_at is None
     assert len(_of_type(run, PARSE_EVIDENCE_TYPE)) == 2
     assert len(_of_type(run, EVENT_EVIDENCE_TYPE)) == 2
-    await runtime.finish_run(run)
+    await runtime.finish_run(FinishRunRequest(run=run))
     assert run.execution.status is ExecutionStatus.COMPLETED
 
 
 async def test_plugins_receive_evidence_and_flush_is_delegated() -> None:
     plugin = _Plugin()
-    runtime = XAIRuntime(plugins=(plugin,))
+    runtime = XAIRuntime()
+    runtime.plugins.add(plugin)
     recorder = AgxaiProvenanceRecorder(runtime)
     await _parse(recorder)
     assert [item.evidence_type for item in plugin.artifacts if isinstance(item, Evidence)] == [
@@ -340,7 +345,7 @@ async def test_engine_without_a_recorder_writes_nothing_to_agxai() -> None:
 
 async def test_fail_open_runtime_swallows_store_failures_even_for_strict_engines() -> None:
     runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_OPEN))
-    runtime.register(ProvenanceStore, _RecordingStore(failing=True))
+    runtime.register(_RecordingStore(failing=True))
     result = await _parse(AgxaiProvenanceRecorder(runtime), strict_provenance=True)
     assert len(result.events) == 2
     assert runtime.errors
@@ -351,7 +356,7 @@ async def test_fail_closed_runtime_failure_is_logged_by_a_best_effort_engine(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
-    runtime.register(ProvenanceStore, _RecordingStore(failing=True))
+    runtime.register(_RecordingStore(failing=True))
     with (
         runtime.collect_runs() as runs,
         caplog.at_level(logging.ERROR, logger="parsefabric.provenance"),
@@ -366,7 +371,7 @@ async def test_fail_closed_runtime_failure_is_logged_by_a_best_effort_engine(
 
 async def test_fail_closed_runtime_failure_raises_for_a_strict_engine() -> None:
     runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
-    runtime.register(ProvenanceStore, _RecordingStore(failing=True))
+    runtime.register(_RecordingStore(failing=True))
     with runtime.collect_runs() as runs, pytest.raises(ProvenanceError) as raised:
         await _parse(AgxaiProvenanceRecorder(runtime), strict_provenance=True)
     assert isinstance(raised.value.__cause__, XAIInstrumentationError)
@@ -398,7 +403,7 @@ async def test_start_event_failure_attempts_to_terminalize_the_execution(
 
     store = FailStartedEventStore()
     runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
-    runtime.register(ProvenanceStore, store)
+    runtime.register(store)
     with (
         runtime.collect_runs() as runs,
         caplog.at_level(logging.WARNING, logger="agxai.runtime.runtime"),
@@ -414,7 +419,7 @@ async def test_start_event_failure_attempts_to_terminalize_the_execution(
     assert execution is not None
     expected = ExecutionStatus.RUNNING if cleanup_fails else ExecutionStatus.FAILED
     assert execution.status is expected
-    stored = await store.get(str(execution.id), context=execution.context)
+    stored = await store.get(RecordLookup(entity_id=str(execution.id), context=execution.context))
     assert isinstance(stored, Execution)
     assert stored.status is expected
 
@@ -425,7 +430,8 @@ async def test_strict_runtime_without_a_plugin_rejects_evidence() -> None:
         await _parse(AgxaiProvenanceRecorder(runtime), strict_provenance=True)
     assert "requires a plugin" in str(raised.value.__cause__)
     plugin = _Plugin()
-    strict = XAIRuntime(XAIConfig(failure_mode=FailureMode.STRICT), plugins=(plugin,))
+    strict = XAIRuntime(XAIConfig(failure_mode=FailureMode.STRICT))
+    strict.plugins.add(plugin)
     assert (await _parse(AgxaiProvenanceRecorder(strict), strict_provenance=True)).events
     assert len(plugin.artifacts) == 3
 
@@ -438,7 +444,7 @@ async def test_recording_failure_finishes_owned_run_as_failed(
     recorder = AgxaiProvenanceRecorder(runtime)
     failure = OSError("provenance write failed")
 
-    async def fail_recording(run: Run, record: ProvenanceRecord) -> None:
+    async def fail_recording(record: ProvenanceRecord) -> None:
         raise failure
 
     monkeypatch.setattr(recorder, "_record_into", fail_recording)
@@ -463,7 +469,8 @@ async def test_recording_failure_finishes_owned_run_as_failed(
 
 async def test_fail_closed_plugin_failure_marks_the_run_failed() -> None:
     plugin = _FailingPlugin()
-    runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED), plugins=(plugin,))
+    runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
+    runtime.plugins.add(plugin)
     with runtime.collect_runs() as runs, pytest.raises(ProvenanceError) as raised:
         await _parse(AgxaiProvenanceRecorder(runtime), strict_provenance=True)
     recording_error = raised.value.__cause__
@@ -478,9 +485,10 @@ async def test_fail_closed_plugin_failure_marks_the_run_failed() -> None:
 async def test_terminal_store_failure_respects_the_engine_policy(
     strict: bool, failure_mode: FailureMode, caplog: pytest.LogCaptureFixture
 ) -> None:
-    runtime = XAIRuntime(XAIConfig(failure_mode=failure_mode), plugins=(_Plugin(),))
+    runtime = XAIRuntime(XAIConfig(failure_mode=failure_mode))
+    runtime.plugins.add(_Plugin())
     store = _FailingFinishStore()
-    runtime.register(ProvenanceStore, store)
+    runtime.register(store)
     with (
         runtime.collect_runs() as runs,
         caplog.at_level(logging.ERROR, logger="parsefabric.provenance"),
@@ -500,7 +508,9 @@ async def test_terminal_store_failure_respects_the_engine_policy(
     (run,) = runs
     assert run.execution.status is ExecutionStatus.RUNNING
     assert run.execution.ended_at is None
-    stored = await store.get(str(run.execution.id), context=run.execution.context)
+    stored = await store.get(
+        RecordLookup(entity_id=str(run.execution.id), context=run.execution.context)
+    )
     assert isinstance(stored, Execution)
     assert stored.status is ExecutionStatus.RUNNING
 
@@ -508,7 +518,7 @@ async def test_terminal_store_failure_respects_the_engine_policy(
 async def test_fail_open_terminal_write_can_be_retried_after_recovery() -> None:
     store = _FailingFinishStore()
     runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_OPEN))
-    runtime.register(ProvenanceStore, store)
+    runtime.register(store)
     with runtime.collect_runs() as runs:
         assert (await _parse(AgxaiProvenanceRecorder(runtime), strict_provenance=True)).events
     (run,) = runs
@@ -524,10 +534,10 @@ async def test_fail_open_terminal_write_can_be_retried_after_recovery() -> None:
     )
     assert [item async for item in store.query(events)] == []
     store.failing = False
-    await runtime.finish_run(run)
+    await runtime.finish_run(FinishRunRequest(run=run))
     (retried,) = runs
     assert retried.execution.status is ExecutionStatus.COMPLETED
-    stored = await store.get(str(retried.execution.id), context=context)
+    stored = await store.get(RecordLookup(entity_id=str(retried.execution.id), context=context))
     assert isinstance(stored, Execution)
     assert stored.status is ExecutionStatus.COMPLETED
     assert len([item async for item in store.query(events)]) == 1
@@ -543,14 +553,16 @@ async def test_terminal_event_failure_follows_a_persisted_terminal_execution() -
 
     store = FailCompletedEventStore()
     runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
-    runtime.register(ProvenanceStore, store)
+    runtime.register(store)
     with runtime.collect_runs() as runs, pytest.raises(ProvenanceError) as raised:
         await _parse(AgxaiProvenanceRecorder(runtime), strict_provenance=True)
     assert isinstance(raised.value.__cause__, XAIInstrumentationError)
     assert isinstance(raised.value.__cause__.__cause__, OSError)
     (run,) = runs
     assert run.execution.status is ExecutionStatus.COMPLETED
-    stored = await store.get(str(run.execution.id), context=run.execution.context)
+    stored = await store.get(
+        RecordLookup(entity_id=str(run.execution.id), context=run.execution.context)
+    )
     assert isinstance(stored, Execution)
     assert stored.status is ExecutionStatus.COMPLETED
 
@@ -562,7 +574,7 @@ async def test_parse_and_recording_failures_are_both_preserved(
     recorder = AgxaiProvenanceRecorder(runtime)
     recording_error = OSError("provenance write failed")
 
-    async def fail_recording(run: Run, record: ProvenanceRecord) -> None:
+    async def fail_recording(record: ProvenanceRecord) -> None:
         raise recording_error
 
     monkeypatch.setattr(recorder, "_record_into", fail_recording)
@@ -593,7 +605,7 @@ async def test_failed_parse_and_recording_in_a_continuing_batch_respect_the_poli
         parser=_Parser(), inputs=[ParseInput("fail", CONTEXT)], continue_on_error=True
     )
 
-    async def fail_recording(run: Run, record: ProvenanceRecord) -> None:
+    async def fail_recording(record: ProvenanceRecord) -> None:
         raise recording_error
 
     monkeypatch.setattr(recorder, "_record_into", fail_recording)
@@ -627,15 +639,13 @@ async def test_recording_and_finalization_failures_are_both_preserved(
     finish = runtime.finish_run
     calls = 0
 
-    async def fail_recording(run: Run, record: ProvenanceRecord) -> None:
+    async def fail_recording(record: ProvenanceRecord) -> None:
         raise recording_error
 
-    async def fail_finish(
-        run: Run, error: BaseException | None = None, *, cancelled: bool = False
-    ) -> None:
+    async def fail_finish(request: FinishRunRequest) -> None:
         nonlocal calls
         calls += 1
-        await finish(run, error, cancelled=cancelled)
+        await finish(request)
         raise finalization_error
 
     monkeypatch.setattr(recorder, "_record_into", fail_recording)
@@ -672,7 +682,7 @@ async def test_control_flow_and_group_failures_preserve_the_original(
     runtime = XAIRuntime()
     recorder = AgxaiProvenanceRecorder(runtime)
 
-    async def fail_recording(run: Run, record: ProvenanceRecord) -> None:
+    async def fail_recording(record: ProvenanceRecord) -> None:
         raise failure
 
     monkeypatch.setattr(recorder, "_record_into", fail_recording)
@@ -690,7 +700,7 @@ async def test_same_parse_and_recording_exception_is_not_duplicated(
     recorder = AgxaiProvenanceRecorder(runtime)
     failure = ValueError("parse failed")
 
-    async def fail_recording(run: Run, record: ProvenanceRecord) -> None:
+    async def fail_recording(record: ProvenanceRecord) -> None:
         raise failure
 
     monkeypatch.setattr(recorder, "_record_into", fail_recording)
@@ -716,15 +726,13 @@ async def test_cancellation_preserves_parse_and_finalization_errors(
     finish = runtime.finish_run
     calls = 0
 
-    async def cancel_recording(run: Run, record: ProvenanceRecord) -> None:
+    async def cancel_recording(record: ProvenanceRecord) -> None:
         raise cancellation
 
-    async def fail_finish(
-        run: Run, error: BaseException | None = None, *, cancelled: bool = False
-    ) -> None:
+    async def fail_finish(request: FinishRunRequest) -> None:
         nonlocal calls
         calls += 1
-        await finish(run, error, cancelled=cancelled)
+        await finish(request)
         if finish_failed:
             raise finalization_error
 
@@ -759,16 +767,14 @@ async def test_cancelled_finalization_preserves_recording_failure(
     finish = runtime.finish_run
     calls = 0
 
-    async def maybe_fail_recording(run: Run, record: ProvenanceRecord) -> None:
+    async def maybe_fail_recording(record: ProvenanceRecord) -> None:
         if recording_failed:
             raise recording_error
 
-    async def cancel_finish(
-        run: Run, error: BaseException | None = None, *, cancelled: bool = False
-    ) -> None:
+    async def cancel_finish(request: FinishRunRequest) -> None:
         nonlocal calls
         calls += 1
-        await finish(run, error, cancelled=cancelled)
+        await finish(request)
         raise cancellation
 
     monkeypatch.setattr(recorder, "_record_into", maybe_fail_recording)
@@ -794,17 +800,15 @@ async def test_repeated_cancellation_finishes_the_owned_run_once(
     calls: list[tuple[BaseException | None, bool]] = []
     parse_error = ValueError("parse failed")
 
-    async def block_recording(run: Run, record: ProvenanceRecord) -> None:
+    async def block_recording(record: ProvenanceRecord) -> None:
         recording.set()
         await asyncio.Event().wait()
 
-    async def blocked_finish(
-        run: Run, error: BaseException | None = None, *, cancelled: bool = False
-    ) -> None:
-        calls.append((error, cancelled))
+    async def blocked_finish(request: FinishRunRequest) -> None:
+        calls.append((request.error, request.cancelled))
         finishing.set()
         await release.wait()
-        await finish(run, error, cancelled=cancelled)
+        await finish(request)
 
     monkeypatch.setattr(recorder, "_record_into", block_recording)
     monkeypatch.setattr(runtime, "finish_run", blocked_finish)
@@ -851,7 +855,7 @@ async def test_repeated_cancellation_finishes_the_owned_run_once(
 async def test_cancellation_during_start_finishes_the_created_run() -> None:
     store = _BlockingStartStore()
     runtime = XAIRuntime()
-    runtime.register(ProvenanceStore, store)
+    runtime.register(store)
     recorder = AgxaiProvenanceRecorder(runtime)
     with runtime.collect_runs() as runs:
         task = asyncio.create_task(recorder.record(_record()))
@@ -877,7 +881,7 @@ async def test_cancellation_during_start_finishes_the_created_run() -> None:
 async def test_cancellation_during_failed_start_preserves_the_start_failure() -> None:
     store = _BlockingStartStore(failing=True)
     runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
-    runtime.register(ProvenanceStore, store)
+    runtime.register(store)
     task = asyncio.create_task(AgxaiProvenanceRecorder(runtime).record(_record()))
     try:
         await asyncio.wait_for(store.started.wait(), timeout=2)
@@ -942,18 +946,16 @@ async def test_cancellation_during_finalization_preserves_the_recording_outcome(
     recording_error = OSError("recording failed")
     calls = 0
 
-    async def maybe_fail_recording(run: Run, record: ProvenanceRecord) -> None:
+    async def maybe_fail_recording(record: ProvenanceRecord) -> None:
         if recording_failed:
             raise recording_error
 
-    async def blocked_finish(
-        run: Run, error: BaseException | None = None, *, cancelled: bool = False
-    ) -> None:
+    async def blocked_finish(request: FinishRunRequest) -> None:
         nonlocal calls
         calls += 1
         finishing.set()
         await release.wait()
-        await finish(run, error, cancelled=cancelled)
+        await finish(request)
 
     monkeypatch.setattr(recorder, "_record_into", maybe_fail_recording)
     monkeypatch.setattr(runtime, "finish_run", blocked_finish)
@@ -992,17 +994,15 @@ async def test_cancellation_during_failed_finalization_preserves_both_failures(
     finish = runtime.finish_run
     calls = 0
 
-    async def fail_recording(run: Run, record: ProvenanceRecord) -> None:
+    async def fail_recording(record: ProvenanceRecord) -> None:
         raise recording_error
 
-    async def blocked_finish(
-        run: Run, error: BaseException | None = None, *, cancelled: bool = False
-    ) -> None:
+    async def blocked_finish(request: FinishRunRequest) -> None:
         nonlocal calls
         calls += 1
         finishing.set()
         await release.wait()
-        await finish(run, error, cancelled=cancelled)
+        await finish(request)
         raise finalization_error
 
     monkeypatch.setattr(recorder, "_record_into", fail_recording)
@@ -1035,17 +1035,17 @@ async def test_recording_failure_does_not_finish_an_external_run(
     recorder = AgxaiProvenanceRecorder(runtime)
     failure = OSError("provenance write failed")
 
-    async def fail_recording(run: Run, record: ProvenanceRecord) -> None:
+    async def fail_recording(record: ProvenanceRecord) -> None:
         raise failure
 
     monkeypatch.setattr(recorder, "_record_into", fail_recording)
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     with runtime.activate_run(run), pytest.raises(OSError) as raised:
         await recorder.record(_record())
     assert raised.value is failure
     assert run.execution.status is ExecutionStatus.RUNNING
     assert run.execution.ended_at is None
-    await runtime.finish_run(run)
+    await runtime.finish_run(FinishRunRequest(run=run))
 
 
 async def test_recording_cancellation_does_not_finish_an_external_run(
@@ -1055,12 +1055,12 @@ async def test_recording_cancellation_does_not_finish_an_external_run(
     recorder = AgxaiProvenanceRecorder(runtime)
     recording = asyncio.Event()
 
-    async def block_recording(run: Run, record: ProvenanceRecord) -> None:
+    async def block_recording(record: ProvenanceRecord) -> None:
         recording.set()
         await asyncio.Event().wait()
 
     monkeypatch.setattr(recorder, "_record_into", block_recording)
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     with runtime.activate_run(run):
         task = asyncio.create_task(recorder.record(_record()))
         await asyncio.wait_for(recording.wait(), timeout=2)
@@ -1069,4 +1069,4 @@ async def test_recording_cancellation_does_not_finish_an_external_run(
             await task
     assert run.execution.status is ExecutionStatus.RUNNING
     assert run.execution.ended_at is None
-    await runtime.finish_run(run)
+    await runtime.finish_run(FinishRunRequest(run=run))

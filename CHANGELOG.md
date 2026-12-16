@@ -9,7 +9,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Update the optional agxai integration to agxai 2.x request models, and raise
-  the minimum supported agxai release to 2.0.1.
+  the minimum supported agxai release to 2.0.2.
+- Refresh runtime, example, and development dependencies from stable PyPI
+  releases, including `tree-sitter-language-pack` 2.2.0 for code detection.
 - Distinguish section-level severity counts from the whole-input inventory
   during batched summary review, separate claims from audit records during
   critique, and identify repeated evidence in repair feedback.

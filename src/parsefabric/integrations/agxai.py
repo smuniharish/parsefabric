@@ -7,8 +7,7 @@ evidence and provenance links on an application-owned ``agxai.XAIRuntime``.
 ParseFabric never chooses agxai's downstream components: the provenance
 store, the observability provider (Langfuse, OpenTelemetry, a custom provider
 or none), the capture policy, the plugins and the failure mode are all
-configured on the runtime, for example with ``runtime.register(
-ProvenanceStore, MyStore())``.
+configured on the runtime, for example with ``runtime.register(MyStore())``.
 """
 
 from __future__ import annotations
@@ -22,9 +21,10 @@ try:
     from agxai import (
         Evidence,
         EvidenceInput,
+        FinishRunRequest,
         ProvenanceInput,
-        Run,
         SourceReferenceInput,
+        StartRunRequest,
         XAIRuntime,
     )
 except ImportError as error:  # pragma: no cover - requires an environment without the extra
@@ -169,32 +169,26 @@ class AgxaiProvenanceRecorder(ProvenanceRecorder):
 
     @override
     async def record(self, record: ProvenanceRecord) -> None:
-        run = self._runtime.current_run
-        if run is not None:
-            await self._record_into(run, record)
+        if self._runtime.current_run is not None:
+            await self._record_into(record)
             return
         context = record.context
-        run, start_cancelled = await _wait_until_done(
-            lambda: self._runtime.start_run(
-                {
-                    "metadata": _without_none(
-                        {
-                            "parsefabric_parser": record.parser_name,
-                            "parsefabric_parser_version": record.parser_version,
-                            "parsefabric_source_id": context.source_id if context else None,
-                            "parsefabric_correlation_id": (
-                                context.correlation_id if context else None
-                            ),
-                        }
-                    )
-                }
-            )
+        metadata = _without_none(
+            {
+                "parsefabric_parser": record.parser_name,
+                "parsefabric_parser_version": record.parser_version,
+                "parsefabric_source_id": context.source_id if context else None,
+                "parsefabric_correlation_id": context.correlation_id if context else None,
+            }
         )
+        request = StartRunRequest(context=self._runtime.context_from_config({"metadata": metadata}))
+        run, start_cancelled = await _wait_until_done(lambda: self._runtime.start_run(request))
         operation_error: BaseException | None = None
         try:
             if start_cancelled is not None:
                 raise start_cancelled
-            await self._record_into(run, record)
+            with self._runtime.activate_run(run):
+                await self._record_into(record)
         except BaseException as error:
             operation_error = error
 
@@ -211,9 +205,11 @@ class AgxaiProvenanceRecorder(ProvenanceRecorder):
         try:
             _, finish_cancelled = await _wait_until_done(
                 lambda: self._runtime.finish_run(
-                    run,
-                    error=outcome_error,
-                    cancelled=operation_error is not None and _cancelled(operation_error),
+                    FinishRunRequest(
+                        run=run,
+                        error=outcome_error,
+                        cancelled=operation_error is not None and _cancelled(operation_error),
+                    )
                 )
             )
         except BaseException as finish_error:
@@ -253,7 +249,7 @@ class AgxaiProvenanceRecorder(ProvenanceRecorder):
         """Flush the runtime's observability provider and plugins."""
         await self._runtime.flush()
 
-    async def _record_into(self, run: Run, record: ProvenanceRecord) -> None:
+    async def _record_into(self, record: ProvenanceRecord) -> None:
         runtime = self._runtime
         context = record.context
         source = (
@@ -294,8 +290,7 @@ class AgxaiProvenanceRecorder(ProvenanceRecorder):
                         **outcome,
                     }
                 ),
-            ),
-            run=run,
+            )
         )
         if source is not None:
             await runtime.record_provenance(
@@ -303,24 +298,22 @@ class AgxaiProvenanceRecorder(ProvenanceRecorder):
                     source_id=source.source_id,
                     target_id=parse_evidence.id,
                     relation=DERIVED_FROM,
-                ),
-                run=run,
+                )
             )
         if result is None or not self._record_events:
             return
         for event in result.events:
-            event_evidence = await self._record_event(run, event, source)
+            event_evidence = await self._record_event(event, source)
             await runtime.record_provenance(
                 ProvenanceInput(
                     source_id=parse_evidence.id,
                     target_id=event_evidence.id,
                     relation=DERIVED_FROM,
-                ),
-                run=run,
+                )
             )
 
     async def _record_event(
-        self, run: Run, event: ParsedEvent, source: SourceReferenceInput | None
+        self, event: ParsedEvent, source: SourceReferenceInput | None
     ) -> Evidence:
         evidence = event.evidence
         metadata: dict[str, JSONValue] = _without_none(
@@ -347,6 +340,5 @@ class AgxaiProvenanceRecorder(ProvenanceRecorder):
                 source=source,
                 confidence=event.confidence,
                 metadata=metadata,
-            ),
-            run=run,
+            )
         )

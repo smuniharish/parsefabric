@@ -83,13 +83,13 @@ discarded and fetched again. For offline or locked-down deployments,
 download them ahead of time, for example while building a container image:
 
 ```bash
-python -c "import tree_sitter_language_pack as t; t.download(['python', 'javascript', 'typescript', 'java', 'go', 'rust', 'c', 'cpp', 'sql'])"
+python -c "from tree_sitter_language_pack import pack_with_config; pack_with_config().prefetch(['python', 'javascript', 'typescript', 'java', 'go', 'rust', 'c', 'cpp', 'sql'])"
 ```
 
-To choose the cache directory, call
-`tree_sitter_language_pack.configure(PackConfig(cache_dir=...))` before the
-first detection. To turn code detection off entirely, create the parser
-with `MixedContentParser(code_detector=None)`.
+To choose the cache directory, set `TREE_SITTER_LANGUAGE_PACK_CACHE_DIR`
+before prefetching and use the same setting when running ParseFabric.
+To turn code detection off entirely, create the parser with
+`MixedContentParser(code_detector=None)`.
 
 ## Install from source
 

@@ -25,6 +25,7 @@ from agxai import (
     Evidence,
     FailureMode,
     ProvenanceStore,
+    RecordLookup,
     SemanticArtifact,
     XAIConfig,
     XAIPlugin,
@@ -47,7 +48,8 @@ class EvidenceCollector(XAIPlugin):
 
 async def main() -> None:
     collector = EvidenceCollector()
-    runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED), plugins=(collector,))
+    runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
+    runtime.plugins.add(collector)
     engine = ParseEngine(provenance=AgxaiProvenanceRecorder(runtime))
     request = ParseRequest(
         parser=ApplicationLogParser(),
@@ -59,9 +61,10 @@ async def main() -> None:
     print(dict(Counter(item.evidence_type for item in collector.evidence)))
     (run,) = runs
     print(run.execution.status, [item.summary for item in run.evidence])
-    store = runtime.registry.get(ProvenanceStore)
+    store = runtime.registry.require(ProvenanceStore)
     parse_evidence = run.evidence[0]
-    parents = await store.parents(str(parse_evidence.id), context=run.execution.context)
+    lookup = RecordLookup(entity_id=str(parse_evidence.id), context=run.execution.context)
+    parents = await store.parents(lookup)
     print([(str(link.source_id), link.relation) for link in parents])
     await runtime.close()
 
@@ -135,7 +138,7 @@ You can also make a run current yourself, to group a batch of parses:
 ```python
 import asyncio
 
-from agxai import XAIRuntime
+from agxai import FinishRunRequest, StartRunRequest, XAIRuntime
 
 from parsefabric import BatchParseRequest, ParseContext, ParseEngine, ParseInput
 from parsefabric.builtins import ApplicationLogParser
@@ -152,10 +155,11 @@ async def main() -> None:
             ParseInput("service down\n", context=ParseContext(source_id="web.log")),
         ],
     )
-    run = await runtime.start_run({"metadata": {"job": "nightly"}})
+    context = runtime.context_from_config({"metadata": {"job": "nightly"}})
+    run = await runtime.start_run(StartRunRequest(context=context))
     with runtime.activate_run(run):
         await engine.parse_batch(request)
-    await runtime.finish_run(run)
+    await runtime.finish_run(FinishRunRequest(run=run))
     print(run.execution.status, [item.summary for item in run.evidence])
     await runtime.close()
 
@@ -175,10 +179,10 @@ agxai and is made by your application on the `XAIRuntime`:
 
 | To choose | Configure on agxai |
 | --- | --- |
-| Where runs, links and events are stored | `runtime.register(ProvenanceStore, MyStore())`; the default is `InMemoryProvenanceStore` |
-| Where canonical events are exported | `runtime.register(ObservabilityProvider, provider)` with `OpenTelemetryObservability`, `LangfuseObservability` or your own; the default is `NoOpObservability` |
-| Which events are captured | `runtime.register(CapturePolicy, policy)`; the default is `DefaultCapturePolicy` |
-| Who receives evidence as it is recorded | `XAIRuntime(plugins=(MyPlugin(),))` with `XAIPlugin` subclasses |
+| Where runs, links and events are stored | `runtime.register(MyStore())` with a `ProvenanceStore`; the default is `InMemoryProvenanceStore` |
+| Where canonical events are exported | `runtime.register(provider)` with `OpenTelemetryObservability`, `LangfuseObservability` or your own; the default is `NoOpObservability` |
+| Which events are captured | `runtime.register(policy)` with a `CapturePolicy`; the default is `DefaultCapturePolicy` |
+| Who receives evidence as it is recorded | `runtime.plugins.add(MyPlugin())` with an `XAIPlugin` |
 | What happens when a store or plugin fails | `XAIRuntime(XAIConfig(failure_mode=...))` with `FailureMode.FAIL_OPEN` (the default), `FAIL_CLOSED` or `STRICT` |
 | Concurrency and timeouts of agxai operations | `XAIConfig(max_concurrency=..., operation_timeout_seconds=...)` |
 
@@ -189,9 +193,7 @@ OpenTelemetry:
 ```python
 from agxai import (
     FailureMode,
-    ObservabilityProvider,
     OpenTelemetryObservability,
-    ProvenanceStore,
     XAIConfig,
     XAIRuntime,
 )
@@ -200,8 +202,8 @@ from parsefabric import ParseEngine
 from parsefabric.integrations.agxai import AgxaiProvenanceRecorder
 
 runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
-runtime.register(ProvenanceStore, PostgresProvenanceStore(dsn))  # your ProvenanceStore
-runtime.register(ObservabilityProvider, OpenTelemetryObservability())
+runtime.register(PostgresProvenanceStore(dsn))  # your ProvenanceStore
+runtime.register(OpenTelemetryObservability())
 engine = ParseEngine(provenance=AgxaiProvenanceRecorder(runtime), strict_provenance=True)
 ```
 

@@ -28,6 +28,10 @@ This creates a virtual environment with the package in editable mode, the
 `langchain` extra, and every dependency group: tests, linting, type checking,
 documentation and the dependencies of the examples.
 
+Scheduled Dependabot version PRs are disabled. For a dependency refresh,
+verify stable releases on PyPI, update the applicable bounds in `pyproject.toml`,
+run `uv lock --upgrade`, then sync all extras and groups and run the checks below.
+
 ## Run the checks
 
 Every pull request must pass the same checks as continuous integration:

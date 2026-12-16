@@ -62,13 +62,26 @@ _ASSIGNMENTS = frozenset({"assignment", "assignment_expression", "assignment_sta
 _COMMENTS = frozenset({"comment", "line_comment", "block_comment"})
 _PREFETCH_ATTEMPTS = 3
 _PREFETCH_BACKOFF = 1.0
+_PACK_LOCAL = threading.local()
+
+
+def _grammar_pack() -> language_pack.Pack:
+    # The native pack may only be accessed on its creating thread.
+    pack: language_pack.Pack | None = getattr(_PACK_LOCAL, "pack", None)
+    if pack is None:
+        pack = _PACK_LOCAL.pack = language_pack.pack_with_config()
+    return pack
+
+
+def _prefetch_grammars(languages: list[str]) -> None:
+    _grammar_pack().prefetch(languages)
 
 
 def _discard_corrupt_manifest() -> None:
     # The pack caches the release manifest beside its grammar directory and
     # rereads it on every download, so a truncated or error-page response would
     # otherwise fail all later attempts.
-    manifest = Path(language_pack.cache_dir()).parent / "manifest.json"
+    manifest = Path(_grammar_pack().cache_dir()).parent / "manifest.json"
     try:
         json.loads(manifest.read_bytes())
     except FileNotFoundError:
@@ -176,7 +189,7 @@ class TreeSitterCodeDetector(CodeDetector):
 
     Grammars are tried in the configured order. Missing grammars are
     downloaded by `prepare`, which runs in a worker thread and is awaited
-    automatically before the first detection; the constructor performs no I/O.
+    automatically before the first detection; the constructor downloads nothing.
     Results for short texts are kept in a bounded least-recently-used cache
     shared by all threads; each thread uses its own tree-sitter parsers.
 
@@ -199,7 +212,7 @@ class TreeSitterCodeDetector(CodeDetector):
         for language in selected:
             if language in _PROSE_ACCEPTING:
                 raise ValueError(f"{language!r} parses ordinary prose, so it cannot detect code")
-            if not language_pack.has_language(language):
+            if not _grammar_pack().has_language(language):
                 raise ValueError(f"unknown tree-sitter language: {language!r}")
         self._languages = selected
         self._local = threading.local()
@@ -222,14 +235,14 @@ class TreeSitterCodeDetector(CodeDetector):
         languages = list(self._languages)
         for attempt in range(_PREFETCH_ATTEMPTS - 1):
             try:
-                await asyncio.to_thread(language_pack.prefetch, languages)
+                await asyncio.to_thread(_prefetch_grammars, languages)
             except language_pack.Error:
                 await asyncio.to_thread(_discard_corrupt_manifest)
                 await asyncio.sleep(_PREFETCH_BACKOFF * 2**attempt)
             else:
                 break
         else:
-            await asyncio.to_thread(language_pack.prefetch, languages)
+            await asyncio.to_thread(_prefetch_grammars, languages)
         self._prepared = True
 
     @property
@@ -244,7 +257,7 @@ class TreeSitterCodeDetector(CodeDetector):
         for language in self._languages:
             parser = cache.get(language)
             if parser is None:
-                parser = cache[language] = language_pack.get_parser(language)
+                parser = cache[language] = _grammar_pack().parser(language)
             yield language, parser
 
     @override
