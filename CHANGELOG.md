@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-16
+
 ### Added
 
 - `SerializeRequest` and `DeserializeRequest` complete the request-object API.
@@ -229,6 +231,7 @@ The first public release.
   Apache Spark and Apache Flink, and an Agent Skill for AI coding agents.
 
 [Unreleased]: https://github.com/smuniharish/parsefabric/commits/main/
+[2.0.1]: https://pypi.org/project/parsefabric/2.0.1/
 [2.0.0]: https://pypi.org/project/parsefabric/2.0.0/
 [1.0.1]: https://pypi.org/project/parsefabric/1.0.1/
 [1.0.0]: https://pypi.org/project/parsefabric/1.0.0/

@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "parsefabric"
-version = "2.0.0"
+version = "2.0.1"
 description = "Async, composable parsers that turn logs, JSON, command output and mixed text into structured events with traceable, losslessly aggregated evidence."
 readme = "README.md"
 requires-python = ">=3.12"
