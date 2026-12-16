@@ -23,6 +23,20 @@ source, line number, byte span, matching pattern and parser version. Events
 can be stored as compact, checksummed aggregates that rebuild the exact
 original events on demand.
 
+## Why ParseFabric
+
+Logs, tracebacks and command output are the evidence behind incident
+reviews, alerts and AI-written summaries. Once that text becomes fields, it
+is often hard to show which line a finding came from. ParseFabric keeps the
+link. Use it when you need to:
+
+- turn mixed operational text into events you can store, query or hand to
+  an agent, and still point to the bytes behind each one;
+- store repetitive logs compactly, or send less text to a language model,
+  and still rebuild every original event; and
+- replace any part, from the execution backend to the wire codec, with your
+  own implementation.
+
 ## Highlights
 
 - **Evidence on every event.** Trace each finding back to the exact input

@@ -34,7 +34,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Retry failed code-detection grammar downloads with backoff, discarding a
   corrupt cached grammar manifest so it is fetched again.
 
-## [2.0.0]
+## [2.0.0] - 2026-12-01
 
 ParseFabric 2.0 gives every engine operation one request object, runs every
 parse through an execution backend, and adds an optional provenance boundary
@@ -111,6 +111,21 @@ for an old-to-new mapping of every changed call.
 - `ExecutionBackend.run`, `ExecutionBackend.map` and `max_in_flight`, and the
   `ExecutionSubmitted`, `ExecutionStarted`, `ExecutionCompleted`,
   `ExecutionFailed` and `ExecutionCancelled` lifecycle events.
+
+### Fixed
+
+- Clarified when code-detection grammars are downloaded and how malformed
+  summary reviews are handled.
+
+## [1.0.1] - 2026-11-18
+
+### Changed
+
+- Simplified public architecture diagrams and summary guidance while
+  retaining integration and evidence contracts.
+- Documented independently installable upstream agent skills.
+- Updated documentation, lint and build tooling; package publishing is now a
+  manual maintainer-controlled process.
 
 ### Fixed
 
@@ -215,5 +230,6 @@ The first public release.
 
 [Unreleased]: https://github.com/smuniharish/parsefabric/commits/main/
 [2.0.0]: https://pypi.org/project/parsefabric/2.0.0/
+[1.0.1]: https://pypi.org/project/parsefabric/1.0.1/
 [1.0.0]: https://pypi.org/project/parsefabric/1.0.0/
 [0.1.0]: https://pypi.org/project/parsefabric/0.1.0/
