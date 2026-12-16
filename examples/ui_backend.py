@@ -125,8 +125,7 @@ async def run_parse(
         raise TypeError("input must be text")
     if not source.strip():
         raise ValueError("paste some input data before parsing")
-    if not options.source_id.strip():
-        raise ValueError("source ID must not be empty")
+    context = ParseContext(source_id=options.source_id)
     summarizer = None
     if options.llm_enabled:
         if model is None:
@@ -137,11 +136,7 @@ async def run_parse(
         summarizer = EvidenceSummarizer(model, max_aggregates=options.max_aggregates)
     parser = build_parser(options)
     engine = ParseEngine()
-    result = await engine.parse(
-        ParseRequest(
-            parser=parser, source=source, context=ParseContext(source_id=options.source_id)
-        )
-    )
+    result = await engine.parse(ParseRequest(parser=parser, source=source, context=context))
     warnings = list(result.warnings)
     if not result.events:
         warnings.append("The selected parser found no matching events.")

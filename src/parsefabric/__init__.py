@@ -53,10 +53,12 @@ from parsefabric.provenance import ProvenanceRecord, ProvenanceRecorder
 from parsefabric.requests import (
     AggregateRequest,
     BatchParseRequest,
+    DeserializeRequest,
     MaterializeRequest,
     MergeRequest,
     ParseInput,
     ParseRequest,
+    SerializeRequest,
 )
 
 __version__ = version("parsefabric")
@@ -72,6 +74,7 @@ __all__ = [
     "ChatMessage",
     "CompressionMetrics",
     "ConfigurationError",
+    "DeserializeRequest",
     "DeterministicParser",
     "DuplicateParserError",
     "Evidence",
@@ -105,6 +108,7 @@ __all__ = [
     "RoutingAggregator",
     "SemanticParser",
     "SerializationError",
+    "SerializeRequest",
     "StrictJSONCodec",
     "SummaryValidationError",
     "__version__",

@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from parsefabric._validation import validated_identifier
 from parsefabric.models import ParsedEvent
 
 if TYPE_CHECKING:
@@ -28,7 +29,7 @@ class Pattern(ABC):
         event_type: Event type of produced events; defaults to ``name``.
 
     Raises:
-        ValueError: If ``name`` or ``event_type`` is empty or not a string,
+        ValueError: If ``name`` or ``event_type`` is not a valid identifier,
             or ``priority`` is not an integer.
     """
 
@@ -40,16 +41,16 @@ class Pattern(ABC):
         metadata: Mapping[str, Any] | None = None,
         event_type: str | None = None,
     ) -> None:
-        if not isinstance(name, str) or not name:
-            raise ValueError("pattern name must be a non-empty string")
+        self._name = validated_identifier("pattern name", name)
         if type(priority) is not int:
             raise ValueError("pattern priority must be an integer")
-        if event_type is not None and (not isinstance(event_type, str) or not event_type):
-            raise ValueError("pattern event_type must be a non-empty string")
-        self._name = name
         self._priority = priority
         self._metadata = dict(metadata or {})
-        self._event_type = event_type or name
+        self._event_type = (
+            self._name
+            if event_type is None
+            else validated_identifier("pattern event_type", event_type)
+        )
 
     @property
     def name(self) -> str:

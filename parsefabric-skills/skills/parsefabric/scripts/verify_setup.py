@@ -129,10 +129,12 @@ def check_environment(*, langchain: bool, agxai: bool) -> bool:
 async def check_parsing() -> None:
     from parsefabric import (
         AggregateRequest,
+        DeserializeRequest,
         MaterializeRequest,
         ParseContext,
         ParseEngine,
         ParseRequest,
+        SerializeRequest,
     )
     from parsefabric.builtins import ApplicationLogParser
 
@@ -146,8 +148,8 @@ async def check_parsing() -> None:
         f"parsed {len(result.events)} events with line evidence: {found}",
     )
     aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
-    stored = await engine.serialize(aggregates)
-    restored = await engine.deserialize(stored)
+    stored = await engine.serialize(SerializeRequest(aggregates))
+    restored = await engine.deserialize(DeserializeRequest(stored))
     events = await engine.materialize(
         MaterializeRequest(parser=parser, source=LOG, aggregates=restored, context=context)
     )

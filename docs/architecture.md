@@ -23,9 +23,10 @@ code and the project's published history are public.
 | Patterns | Named, prioritized rules that recognize a value and produce an event |
 | Parsers | Turn one input into a result and declare their capabilities |
 | Built-in parsers | Application and timestamped logs, JSON, tracebacks, command output and mixed content |
-| Requests | Frozen, validated request objects, one per engine operation: `ParseRequest`, `BatchParseRequest`, `AggregateRequest`, `MergeRequest`, `MaterializeRequest` |
+| Requests | Frozen, validated [engine inputs](reference/requests.md) for parsing, aggregation, materialization, and storage |
 | Engine | Validates requests, bounds concurrency, applies timeouts, hands every parse to its backend, completes evidence, tolerates failures on request, and reports lifecycle events and provenance |
-| Aggregation | Groups events into checksummed evidence, encodes the wire format, and rebuilds events |
+| Aggregation | Groups events into checksummed evidence and rebuilds events |
+| Codecs | Encode and decode whole aggregate documents through the engine's storage requests |
 | Execution | `ExecutionBackend.execute(request)` runs one parse on the event loop, threads, processes, any executor or custom infrastructure |
 | Partitioning | Splits large line-oriented documents into independent partitions |
 | Observability | Lifecycle events and sinks for OpenTelemetry and structlog |
@@ -46,7 +47,8 @@ checksum. Materializing either returns exactly the original events or raises
 
 **Strict boundaries.** Results and aggregates use versioned JSON formats with
 exact field sets. Decoding rejects unknown fields, duplicate keys, non-finite
-numbers and inconsistent counts instead of guessing.
+numbers and inconsistent counts instead of guessing. The engine rejects an
+incorrect request type before calling an execution or storage component.
 
 **Explicit capabilities.** Parsers declare whether they are deterministic,
 parallel-safe, stateful or partitionable, and orchestration code checks those

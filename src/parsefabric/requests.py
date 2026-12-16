@@ -13,20 +13,22 @@ from collections.abc import AsyncIterable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from parsefabric.aggregation import Aggregate
 from parsefabric.models import ParseContext
 from parsefabric.parser import Parser
 
 if TYPE_CHECKING:
-    from parsefabric.aggregation import Aggregate
     from parsefabric.models import ParsedEvent
 
 __all__ = [
     "AggregateRequest",
     "BatchParseRequest",
+    "DeserializeRequest",
     "MaterializeRequest",
     "MergeRequest",
     "ParseInput",
     "ParseRequest",
+    "SerializeRequest",
 ]
 
 
@@ -45,6 +47,11 @@ def _check_stream(value: object, name: str) -> None:
         value, Iterable | AsyncIterable
     ):
         raise TypeError(f"{name} must be a synchronous or asynchronous iterable")
+
+
+def _check_aggregate_iterable(value: object) -> None:
+    if isinstance(value, str | bytes | bytearray) or not isinstance(value, Iterable):
+        raise TypeError("aggregates must be an iterable")
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +201,60 @@ class MaterializeRequest:
     def __post_init__(self) -> None:
         _check_parser(self.parser)
         _check_context(self.context)
-        if isinstance(self.aggregates, str | bytes | bytearray) or not isinstance(
-            self.aggregates, Iterable
-        ):
-            raise TypeError("aggregates must be an iterable")
+        _check_aggregate_iterable(self.aggregates)
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class SerializeRequest:
+    """Encode a finite collection of aggregates with the engine's codec.
+
+    The collection is validated and snapshotted as a tuple at construction.
+    An empty collection is valid.
+
+    Args:
+        aggregates: Aggregates to store or transport.
+        indent: Non-negative indentation, if the codec supports it.
+            ``None`` requests compact output.
+
+    Raises:
+        TypeError: If the input is not an iterable of `Aggregate` instances
+            or ``indent`` is neither an integer nor ``None``.
+        ValueError: If ``indent`` is negative.
+    """
+
+    aggregates: tuple[Aggregate, ...]
+    indent: int | None
+
+    def __init__(self, aggregates: Iterable[Aggregate], *, indent: int | None = None) -> None:
+        if indent is not None:
+            if type(indent) is not int:
+                raise TypeError("indent must be an integer or None")
+            if indent < 0:
+                raise ValueError("indent must not be negative")
+        _check_aggregate_iterable(aggregates)
+        items = tuple(aggregates)
+        if any(not isinstance(aggregate, Aggregate) for aggregate in items):
+            raise TypeError("aggregates must contain only Aggregate instances")
+        object.__setattr__(self, "aggregates", items)
+        object.__setattr__(self, "indent", indent)
+
+
+@dataclass(frozen=True, slots=True)
+class DeserializeRequest:
+    """Decode one document with the engine's codec.
+
+    Attributes:
+        data: Non-blank encoded text or bytes, passed unchanged to the codec.
+
+    Raises:
+        TypeError: If ``data`` is not text or bytes.
+        ValueError: If ``data`` is empty or consists entirely of whitespace.
+    """
+
+    data: str | bytes
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.data, str | bytes):
+            raise TypeError("data must be str or bytes")
+        if not self.data.strip():
+            raise ValueError("data must not be blank")

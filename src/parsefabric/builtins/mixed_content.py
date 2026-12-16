@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, cast, overload, override
 
+from parsefabric._validation import validated_identifier
 from parsefabric.aggregation import Aggregate, Aggregator, EvidenceAggregate, RoutingAggregator
 from parsefabric.builtins.code_detection import DEFAULT_CODE_DETECTOR, CodeDetector
 from parsefabric.builtins.json_parser import JSONParser
@@ -25,7 +27,7 @@ from parsefabric.parser.base import AggregateT_co
 from parsefabric.patterns import ExactPattern, Pattern, RegexPattern
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Iterable
 
 
 def _scan_json_brackets(
@@ -176,8 +178,8 @@ class MixedContentParser(Parser[AggregateT_co]):
             `DEFAULT_CODE_LANGUAGES`; ``None`` disables detection.
 
     Raises:
-        TypeError: If a route is not a ``(Pattern, Parser)`` pair or routes to
-            this parser.
+        TypeError: If a collection or its members have the wrong type, or a
+            route points to this parser.
         ValueError: If names repeat, a reserved name (``code``,
             ``code_fence``, ``other``) is used, or a fence tag is invalid.
     """
@@ -212,6 +214,8 @@ class MixedContentParser(Parser[AggregateT_co]):
     ) -> None:
         if code_detector is not None and not isinstance(code_detector, CodeDetector):
             raise TypeError("code_detector must be a CodeDetector or None")
+        if fence_routes is not None and not isinstance(fence_routes, Mapping):
+            raise TypeError("fence_routes must be a mapping or None")
         self._code_detector = code_detector
         selected = (
             patterns
@@ -228,7 +232,23 @@ class MixedContentParser(Parser[AggregateT_co]):
                 ),
             )
         )
-        self._routes = tuple(routes)
+        for label, collection in (("patterns", selected), ("routes", routes)):
+            if not isinstance(collection, Sequence) or isinstance(
+                collection, str | bytes | bytearray
+            ):
+                raise TypeError(f"{label} must be a non-text sequence")
+        selected = tuple(selected)
+        if any(not isinstance(pattern, Pattern) for pattern in selected):
+            raise TypeError("patterns must contain only Pattern instances")
+        checked_routes: list[tuple[Pattern, Parser[Aggregate]]] = []
+        for route in routes:
+            if not isinstance(route, (tuple, list)) or len(route) != 2:
+                raise TypeError("routes must contain (Pattern, Parser) pairs")
+            selector, parser = route
+            if not isinstance(selector, Pattern) or not isinstance(parser, Parser):
+                raise TypeError("routes must contain (Pattern, Parser) pairs")
+            checked_routes.append((selector, parser))
+        self._routes = tuple(checked_routes)
         self._fence_routes: dict[str, Parser[Aggregate]] = {}
         for language, parser in (fence_routes or {}).items():
             if (
@@ -243,20 +263,13 @@ class MixedContentParser(Parser[AggregateT_co]):
             self._fence_routes[language] = parser
         self._route_parsers: dict[str, Parser[Aggregate]] = {}
         route_parsers = self._route_parsers
-        for selector, parser in self._routes:
-            if not isinstance(selector, Pattern) or not isinstance(parser, Parser):
-                raise TypeError("routes must contain (Pattern, Parser) pairs")
+        for parser in (*(parser for _, parser in self._routes), *self._fence_routes.values()):
             if parser is self:
                 raise TypeError("mixed content routes cannot route to the parser itself")
-            if parser.name in route_parsers and route_parsers[parser.name] is not parser:
+            name = validated_identifier("routed parser name", parser.name)
+            if name in route_parsers and route_parsers[name] is not parser:
                 raise ValueError("routed parsers with the same name must be identical")
-            route_parsers[parser.name] = parser
-        for parser in self._fence_routes.values():
-            if parser is self:
-                raise TypeError("mixed content routes cannot route to the parser itself")
-            if parser.name in route_parsers and route_parsers[parser.name] is not parser:
-                raise ValueError("routed parsers with the same name must be identical")
-            route_parsers[parser.name] = parser
+            route_parsers[name] = parser
         names = [pattern.name for pattern in selected] + [
             selector.name for selector, _ in self._routes
         ]
@@ -298,10 +311,7 @@ class MixedContentParser(Parser[AggregateT_co]):
         parallel-safe, respectively. Mixed content is never partitionable:
         code blocks, fences and multi-line JSON span lines.
         """
-        routed = (
-            *(parser for _, parser in self._routes),
-            *self._fence_routes.values(),
-        )
+        routed = self._route_parsers.values()
         pure = all(
             isinstance(pattern, (RegexPattern, ExactPattern))
             for pattern in (

@@ -26,7 +26,7 @@ import asyncio
 import json
 from collections.abc import Iterable
 
-from parsefabric import ParseEngine, SerializationError
+from parsefabric import DeserializeRequest, ParseEngine, SerializationError, SerializeRequest
 from parsefabric.aggregation import Aggregate, CountAggregate
 from parsefabric.codecs import AggregateCodec
 from parsefabric.testing import check_codec
@@ -60,9 +60,9 @@ class CountCodec(AggregateCodec):
 async def main() -> None:
     counts = (CountAggregate("severity", 2, None, None, {"severity": "ERROR"}),)
     engine = ParseEngine(codec=CountCodec())
-    stored = await engine.serialize(counts)
+    stored = await engine.serialize(SerializeRequest(counts))
     print(stored)
-    print(await engine.deserialize(stored) == counts)
+    print(await engine.deserialize(DeserializeRequest(stored)) == counts)
     await check_codec(CountCodec(), aggregates=counts)
 
 

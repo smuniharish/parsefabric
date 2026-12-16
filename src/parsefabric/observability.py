@@ -14,6 +14,8 @@ import structlog
 from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode, Tracer
 
+from parsefabric._validation import check_optional_identifiers, validated_identifier
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from contextlib import AbstractContextManager
@@ -80,13 +82,8 @@ class LifecycleEvent:
     def __post_init__(self) -> None:
         if not isinstance(self.occurred_at, datetime) or self.occurred_at.utcoffset() is None:
             raise ValueError("lifecycle event timestamps must be timezone-aware")
-        if not isinstance(self.name, str) or not self.name:
-            raise ValueError("lifecycle event name must not be empty")
-        if any(
-            value is not None and not isinstance(value, str)
-            for value in (self.parser_name, self.partition_id)
-        ):
-            raise ValueError("lifecycle event identifiers must be strings")
+        validated_identifier("lifecycle event name", self.name)
+        check_optional_identifiers(parser_name=self.parser_name, partition_id=self.partition_id)
         if not isinstance(self.attributes, dict) or any(
             not isinstance(key, str) or not _is_scalar(value)
             for key, value in self.attributes.items()

@@ -34,8 +34,9 @@ The engine runs the parse on its [execution backend](execution.md) and then:
 How parses run (the backend, a per-parse `timeout`, the sink, the provenance
 recorder and the codec) is engine configuration, set once with keyword
 arguments on `ParseEngine`. A request carries only the input of one call.
-Requests are immutable and check their fields when they are created: a wrong
-type raises `TypeError`.
+Requests are immutable and validate their fields at construction. Each engine
+operation rejects a wrong request class with `TypeError` before doing work.
+`parse_stream` checks the class when called; it consumes items lazily.
 
 You can also call `await parser.parse(source, context=context)` directly;
 `context` is keyword-only. The built-in parsers fill their own evidence, so
@@ -126,6 +127,16 @@ built from an iterator or a generator can be consumed only once.
 | `partition_id` | Identifier of the partition when a document is split |
 | `source_offset` | Byte offset of this input within its document; shifts every byte span |
 
+### Identifier validation
+
+Source, correlation and partition IDs, parser names and versions, pattern names
+and other identity fields must be non-empty Unicode strings with no leading or
+trailing whitespace. Invalid identifiers raise `ValueError`. Valid identifiers
+are kept exactly as supplied: internal spaces and Unicode are allowed, and
+there is no trimming or normalization. Use `None` for an unknown identifier
+where the field is optional. This rule does not apply to free text such as
+event messages and warnings.
+
 ## Events
 
 A `ParsedEvent` is one normalized finding:
@@ -143,7 +154,7 @@ Events are immutable and validated when they are created. Attributes must be
 JSON-compatible (strings, finite numbers, booleans, `None`, lists and
 string-keyed objects, nested at most `MAX_JSON_DEPTH` levels) and are copied,
 so a mapping you keep using cannot change an event. Naive timestamps,
-confidence outside 0–1 and empty event types raise `ValueError`.
+confidence outside 0–1 and invalid event types raise `ValueError`.
 
 ## Evidence
 

@@ -15,11 +15,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self, override
 
 from parsefabric._json import (
     STRUCTURE_DEPTH,
-    check_text,
     copy_json,
     dumps,
     require_object,
 )
+from parsefabric._validation import validated_identifier
 from parsefabric.errors import CapabilityError
 
 if TYPE_CHECKING:
@@ -61,9 +61,7 @@ class Aggregate:
     def __post_init__(self) -> None:
         if type(self.count) is not int or self.count < 1:
             raise ValueError("aggregate count must be a positive integer")
-        if not isinstance(self.event_type, str) or not self.event_type:
-            raise ValueError("aggregate event_type must not be empty")
-        check_text(self.event_type, "aggregate event_type")
+        validated_identifier("event_type", self.event_type)
         if any(
             timestamp is not None
             and (not isinstance(timestamp, datetime) or timestamp.utcoffset() is None)

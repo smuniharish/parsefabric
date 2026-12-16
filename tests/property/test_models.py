@@ -16,6 +16,7 @@ from parsefabric.errors import SerializationError
 from parsefabric.models import Evidence, ParsedEvent
 from parsefabric.serialization import dumps_result, iter_ndjson, loads_result
 from tests.support.strategies import (
+    IDENTIFIER_NAMES,
     IDENTIFIERS,
     JSON_VALUES,
     NAMES,
@@ -26,13 +27,13 @@ from tests.support.strategies import (
 
 ISSUES = st.builds(
     ParseIssue,
-    error_type=NAMES,
+    error_type=IDENTIFIER_NAMES,
     message=TEXT,
     source_id=IDENTIFIERS,
     input_index=st.none() | st.integers(min_value=0, max_value=1_000),
 )
 STATISTICS = st.lists(
-    st.builds(PatternStatistic, NAMES, st.integers(min_value=0, max_value=10**6)),
+    st.builds(PatternStatistic, IDENTIFIER_NAMES, st.integers(min_value=0, max_value=10**6)),
     max_size=4,
     unique_by=lambda statistic: statistic.pattern_name,
 )

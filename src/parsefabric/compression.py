@@ -118,7 +118,7 @@ async def measure_compression(
 
     ParseFabric aggregates are in-memory objects; how they are encoded for
     storage or transport is the application's choice, so ``output`` is the
-    already-encoded result, typically ``await engine.serialize(aggregates)``.
+    already-encoded result, typically ``await engine.serialize(SerializeRequest(aggregates))``.
     Verify losslessness with `parsefabric.engine.ParseEngine.materialize`
     before relying on the reduction.
 

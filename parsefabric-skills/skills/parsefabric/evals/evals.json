@@ -4,7 +4,7 @@
     {
       "id": 1,
       "prompt": "ingest.py in files/checkout_ingest parses checkout.log with a hand-written regex and stores a JSON list of failures. It misses the Python traceback and loses line numbers. Rewrite it with parsefabric so every failure keeps its line, the stored data is compact, and we can prove it rebuilds the original events.",
-      "expected_output": "ingest becomes async, parses through engine.parse(ParseRequest(...)) with a parser that understands both log lines and tracebacks (MixedContentParser routing or ApplicationLogParser plus PythonTracebackParser), aggregates the events of the document, stores engine.serialize output, and a test shows materialize rebuilds the parsed events exactly.",
+      "expected_output": "ingest becomes async, parses through engine.parse(ParseRequest(...)) with a parser that understands both log lines and tracebacks (MixedContentParser routing or ApplicationLogParser plus PythonTracebackParser), stores aggregates through engine.serialize(SerializeRequest(...)), reloads with engine.deserialize(DeserializeRequest(...)), and a test shows materialize rebuilds the parsed events exactly.",
       "files": [
         "files/checkout_ingest/ingest.py",
         "files/checkout_ingest/checkout.log"
@@ -12,7 +12,7 @@
       "assertions": [
         "Parsing goes through ParseEngine.parse with a ParseRequest, or a parsefabric parser's async parse with context passed by keyword, and the ParseContext carries a source_id",
         "The traceback in checkout.log produces an event instead of being dropped",
-        "Stored data is the output of engine.serialize on aggregates of one document",
+        "Storage uses SerializeRequest on aggregates of one document and loading uses DeserializeRequest",
         "A test calls engine.materialize with a MaterializeRequest holding the same source, context and parser and asserts the events are equal",
         "No line numbers or byte offsets are recomputed by hand; evidence fields are used",
         "Every parsefabric coroutine is awaited"

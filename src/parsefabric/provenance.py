@@ -17,6 +17,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from parsefabric._validation import validated_identifier
+
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -46,8 +48,8 @@ class ProvenanceRecord:
         error: The exception of a failed parse, including a timeout.
 
     Raises:
-        ValueError: If both or neither of ``result`` and ``error`` are set,
-            or a timestamp is not timezone-aware.
+        ValueError: If a parser identifier is invalid, both or neither of
+            ``result`` and ``error`` are set, or a timestamp is not timezone-aware.
     """
 
     parser_name: str
@@ -59,6 +61,8 @@ class ProvenanceRecord:
     error: Exception | None = None
 
     def __post_init__(self) -> None:
+        validated_identifier("parser_name", self.parser_name)
+        validated_identifier("parser_version", self.parser_version)
         if (self.result is None) == (self.error is None):
             raise ValueError("a provenance record needs exactly one of result and error")
         if self.started_at.utcoffset() is None or self.completed_at.utcoffset() is None:

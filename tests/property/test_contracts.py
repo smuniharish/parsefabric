@@ -20,7 +20,12 @@ from parsefabric.models import JSONValue
 from parsefabric.parser import DeterministicParser
 from parsefabric.partitioning import LinePartitioner
 from parsefabric.patterns import RegexPattern
-from parsefabric.requests import MaterializeRequest, ParseRequest
+from parsefabric.requests import (
+    DeserializeRequest,
+    MaterializeRequest,
+    ParseRequest,
+    SerializeRequest,
+)
 from parsefabric.serialization import dumps_result, loads_result
 from tests.support.aio import collect
 
@@ -91,7 +96,8 @@ def test_generated_unicode_parse_bytes_spans_and_evidence_roundtrip(
             assert event.attributes["message"] == raw.splitlines()[0]
         assert cursor == offset + len(source.encode("utf-8"))
         aggregates = await parser.aggregate(_stream(result.events))
-        decoded = await ParseEngine().deserialize(await ParseEngine().serialize(aggregates))
+        encoded = await engine.serialize(SerializeRequest(aggregates))
+        decoded = await engine.deserialize(DeserializeRequest(encoded))
         rebuilt = await engine.materialize(
             MaterializeRequest(parser=parser, source=source, aggregates=decoded, context=context)
         )
@@ -165,7 +171,9 @@ def test_generated_json_retained_and_reparsed_materialization(value: JSONValue) 
         for reproducible in (False, True):
             aggregator = EvidenceAggregator(reproducible=reproducible)
             aggregates = await aggregator.aggregate(result.events)
-            decoded = await ParseEngine().deserialize(await ParseEngine().serialize(aggregates))
+            engine = ParseEngine()
+            encoded = await engine.serialize(SerializeRequest(aggregates))
+            decoded = await engine.deserialize(DeserializeRequest(encoded))
             rebuilt = await aggregator.materialize(
                 decoded, events=result.events if reproducible else None
             )

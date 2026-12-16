@@ -28,7 +28,8 @@ LINE_TEXT = st.text(
     max_size=32,
 )
 NAMES = st.text(st.characters(exclude_categories=("Cs",)), min_size=1, max_size=10)
-IDENTIFIERS = st.none() | NAMES
+IDENTIFIER_NAMES = NAMES.filter(lambda text: text == text.strip())
+IDENTIFIERS = st.none() | IDENTIFIER_NAMES
 JSON_SCALARS = (
     st.none()
     | st.booleans()
@@ -83,7 +84,7 @@ def evidence(draw: st.DrawFn) -> Evidence:
 def events(draw: st.DrawFn) -> ParsedEvent:
     """Draw any valid event."""
     return ParsedEvent(
-        event_type=draw(NAMES),
+        event_type=draw(IDENTIFIER_NAMES),
         attributes=draw(ATTRIBUTES),
         timestamp=draw(st.none() | AWARE_DATETIMES),
         severity=draw(st.none() | TEXT),
@@ -102,7 +103,7 @@ def document_events(draw: st.DrawFn, *, max_size: int = 30) -> list[ParsedEvent]
     source_id = draw(IDENTIFIERS)
     parsers = draw(
         st.lists(
-            st.tuples(NAMES, st.sampled_from(["1", "2"])),
+            st.tuples(IDENTIFIER_NAMES, st.sampled_from(["1", "2"])),
             min_size=1,
             max_size=3,
             unique_by=lambda item: item[0],

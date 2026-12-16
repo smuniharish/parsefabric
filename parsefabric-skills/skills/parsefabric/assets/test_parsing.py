@@ -17,11 +17,13 @@ import pytest
 
 from parsefabric import (
     AggregateRequest,
+    DeserializeRequest,
     IntegrityError,
     MaterializeRequest,
     ParseContext,
     ParseEngine,
     ParseRequest,
+    SerializeRequest,
 )
 from parsefabric.builtins import ApplicationLogParser
 
@@ -63,7 +65,8 @@ def test_stored_aggregates_rebuild_the_events() -> None:
         engine, parser = ParseEngine(), make_parser()
         result = await engine.parse(parse_request(parser))
         aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
-        restored = await engine.deserialize(await engine.serialize(aggregates))
+        stored = await engine.serialize(SerializeRequest(aggregates))
+        restored = await engine.deserialize(DeserializeRequest(stored))
         rebuilt = await engine.materialize(
             MaterializeRequest(parser=parser, source=SAMPLE, aggregates=restored, context=CONTEXT)
         )

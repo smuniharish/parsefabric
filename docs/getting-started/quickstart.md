@@ -199,10 +199,12 @@ import asyncio
 
 from parsefabric import (
     AggregateRequest,
+    DeserializeRequest,
     MaterializeRequest,
     ParseContext,
     ParseEngine,
     ParseRequest,
+    SerializeRequest,
 )
 from parsefabric.builtins import ApplicationLogParser
 
@@ -216,7 +218,7 @@ async def main() -> None:
     result = await engine.parse(ParseRequest(parser=parser, source=LOG, context=context))
 
     aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
-    stored = await engine.serialize(aggregates)
+    stored = await engine.serialize(SerializeRequest(aggregates))
     print(f"{len(result.events)} events in {len(aggregates)} aggregates")
     for aggregate in aggregates:
         for group in aggregate.groups:
@@ -227,7 +229,7 @@ async def main() -> None:
         MaterializeRequest(
             parser=parser,
             source=LOG,
-            aggregates=await engine.deserialize(stored),
+            aggregates=await engine.deserialize(DeserializeRequest(stored)),
             context=context,
         )
     )

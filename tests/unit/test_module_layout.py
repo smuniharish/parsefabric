@@ -120,6 +120,7 @@ def test_root_exports_the_request_and_provenance_api() -> None:
     expected = {
         "AggregateRequest",
         "BatchParseRequest",
+        "DeserializeRequest",
         "ExecutionError",
         "MaterializeRequest",
         "MergeRequest",
@@ -128,9 +129,16 @@ def test_root_exports_the_request_and_provenance_api() -> None:
         "ProvenanceError",
         "ProvenanceRecord",
         "ProvenanceRecorder",
+        "SerializeRequest",
     }
     assert expected <= set(parsefabric.__all__)
+    assert len(parsefabric.__all__) == len(set(parsefabric.__all__))
     assert all(hasattr(parsefabric, name) for name in parsefabric.__all__)
+    from parsefabric import requests
+
+    for name in ("DeserializeRequest", "SerializeRequest"):
+        assert name in requests.__all__
+        assert getattr(parsefabric, name) is getattr(requests, name)
     assert "AsyncParser" not in parsefabric.__all__
     assert not hasattr(parsefabric, "AsyncParser")
 

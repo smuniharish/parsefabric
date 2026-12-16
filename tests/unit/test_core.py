@@ -1,26 +1,134 @@
 import json
 from datetime import UTC, datetime
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
-from parsefabric import Evidence, ParseContext, ParsedEvent, ParserCapabilities
-from parsefabric.aggregation import Aggregate, CountAggregate, EventAggregator
-from parsefabric.errors import CapabilityError
-from parsefabric.models import JSONValue, ParseResult
+from parsefabric import Evidence, ParseContext, ParsedEvent, ParserCapabilities, ProvenanceRecord
+from parsefabric.aggregation import (
+    Aggregate,
+    CountAggregate,
+    EventAggregator,
+    EvidenceAggregate,
+    EvidenceEntry,
+    EvidenceGroup,
+)
+from parsefabric.errors import CapabilityError, ParseIssue
+from parsefabric.models import JSONValue, ParseResult, PatternStatistic
+from parsefabric.observability import LifecycleEvent
+from parsefabric.partitioning import Partition
+from parsefabric.patterns import RegexPattern
 from parsefabric.serialization import dumps_result, loads_result
 
 
 def test_evidence_rejects_invalid_span() -> None:
     with pytest.raises(ValueError, match="end_offset"):
         Evidence(start_offset=10, end_offset=9)
-    with pytest.raises(ValueError, match="identifiers"):
-        Evidence(parser_name=cast("str", 1))
 
 
-def test_context_rejects_non_string_identifiers() -> None:
-    with pytest.raises(ValueError, match="identifiers"):
-        ParseContext(source_id=cast("str", 1))
+@pytest.fixture(
+    params=[
+        (ParseContext, {}, "source_id"),
+        (ParseContext, {}, "correlation_id"),
+        (ParseContext, {}, "partition_id"),
+        (Evidence, {}, "source_id"),
+        (Evidence, {}, "correlation_id"),
+        (Evidence, {}, "partition_id"),
+        (Evidence, {}, "parser_name"),
+        (Evidence, {}, "parser_version"),
+        (Evidence, {}, "pattern_name"),
+        (ParseResult, {}, "parser_name"),
+        (ParseResult, {}, "parser_version"),
+        (ParseResult, {}, "correlation_id"),
+        (ParseIssue, {"error_type": "Error", "message": "\t \n"}, "error_type"),
+        (ParseIssue, {"error_type": "Error", "message": ""}, "source_id"),
+        (ParsedEvent, {"attributes": {"message": " "}}, "event_type"),
+        (PatternStatistic, {"matches": 1}, "pattern_name"),
+        (RegexPattern, {"name": "name", "expression": "x"}, "event_type"),
+        (Aggregate, {"count": 1, "first_seen": None, "last_seen": None}, "event_type"),
+        (
+            EvidenceGroup,
+            {"severity": " ", "evidence": (EvidenceEntry(" ", 1, (None,)),)},
+            "pattern",
+        ),
+        (
+            EvidenceAggregate,
+            {
+                "event_type": "item",
+                "count": 1,
+                "first_seen": None,
+                "last_seen": None,
+                "parser_name": None,
+                "parser_version": None,
+                "groups": (EvidenceGroup(None, None, (EvidenceEntry(" ", 1, (None,)),)),),
+                "events_sha256": "0" * 64,
+            },
+            "source_id",
+        ),
+        (LifecycleEvent, {"name": "ParseStarted"}, "name"),
+        (LifecycleEvent, {"name": "ParseStarted"}, "parser_name"),
+        (LifecycleEvent, {"name": "ParseStarted"}, "partition_id"),
+        (
+            Partition,
+            {"source_id": None, "start_line": 1, "start_offset": 0, "content": ""},
+            "partition_id",
+        ),
+        (
+            ProvenanceRecord,
+            {
+                "parser_name": "demo",
+                "parser_version": "1",
+                "context": None,
+                "started_at": datetime(2026, 1, 1, tzinfo=UTC),
+                "completed_at": datetime(2026, 1, 1, tzinfo=UTC),
+                "result": ParseResult(),
+            },
+            "parser_name",
+        ),
+    ],
+    ids=lambda case: f"{case[0].__name__}.{case[2]}",
+)
+def identifier_field(request: pytest.FixtureRequest) -> tuple[type, dict[str, Any], str]:
+    return request.param
+
+
+@pytest.mark.parametrize("value", ["", "\t\u2003", " leading", "trailing\n", 0, b"x", "\ud800"])
+def test_identifier_fields_reject_invalid_values(
+    identifier_field: tuple[type, dict[str, Any], str], value: object
+) -> None:
+    model, base, field = identifier_field
+    with pytest.raises(ValueError, match=field):
+        model(**(base | {field: value}))
+
+
+@pytest.mark.parametrize("value", ["x", "0", "archive/incident 1", "\u65e5\u672c\u8a9e", "e\u0301"])
+def test_identifier_fields_preserve_valid_values(
+    identifier_field: tuple[type, dict[str, Any], str], value: str
+) -> None:
+    model, base, field = identifier_field
+    assert getattr(model(**(base | {field: value})), field) == value
+
+
+def test_optional_identifiers_accept_none_but_required_identifiers_do_not() -> None:
+    assert ParseContext(None, None, None) == ParseContext()
+    with pytest.raises(ValueError, match="event_type"):
+        ParsedEvent(cast("str", None))
+
+
+async def test_invalid_partition_source_id_does_not_consume_records() -> None:
+    from parsefabric.builtins import ApplicationLogParser
+    from parsefabric.partitioning import LinePartitioner
+
+    async def unread_records():
+        pytest.fail("partitioner consumed a record before validating source_id")
+        yield ""
+
+    with pytest.raises(ValueError, match="source_id"):
+        await anext(
+            LinePartitioner().partition(
+                unread_records(), source_id=" ", capabilities=ApplicationLogParser().capabilities
+            )
+        )
 
 
 def test_capabilities_reject_unsafe_partitioning() -> None:

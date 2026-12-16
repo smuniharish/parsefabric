@@ -26,7 +26,12 @@ from parsefabric.compression import measure_compression
 from parsefabric.engine import ParseEngine
 from parsefabric.models import ParseContext, ParseResult
 from parsefabric.patterns import RegexPattern
-from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
+from parsefabric.requests import (
+    AggregateRequest,
+    MaterializeRequest,
+    ParseRequest,
+    SerializeRequest,
+)
 
 if TYPE_CHECKING:
     from parsefabric.aggregation import EvidenceAggregate
@@ -136,7 +141,9 @@ async def report(filename: str, *, timestamped: bool, custom_log_format: bool = 
     )
     print("aggregates:", len(documents))
     print_groups(documents)
-    metrics = await measure_compression(source, output=await engine.serialize(documents))
+    metrics = await measure_compression(
+        source, output=await engine.serialize(SerializeRequest(documents))
+    )
     print("bytes:", metrics.input_bytes, "->", metrics.output_bytes)
     restored = await engine.materialize(
         MaterializeRequest(parser=parser, source=source, aggregates=documents)

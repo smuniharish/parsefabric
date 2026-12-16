@@ -29,7 +29,13 @@ from parsefabric.builtins import MixedContentParser, TimestampedLogParser
 from parsefabric.codecs import EvidenceCodec
 from parsefabric.engine import ParseEngine
 from parsefabric.errors import CapabilityError, SerializationError
-from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
+from parsefabric.requests import (
+    AggregateRequest,
+    DeserializeRequest,
+    MaterializeRequest,
+    ParseRequest,
+    SerializeRequest,
+)
 from tests.support.grouped import rows
 
 LOG = """2026-10-01T08:00:00Z INFO service started
@@ -89,7 +95,7 @@ async def test_groups_identical_messages_by_severity() -> None:
         ("WARN", "retrying", "5", 1),
     ]
     # Every occurrence of a message is one entry: the message is stored once.
-    assert (await ParseEngine().serialize(aggregates)).count("db timeout") == 1
+    assert (await ParseEngine().serialize(SerializeRequest(aggregates))).count("db timeout") == 1
     assert not document.retains_events
 
     events = await ParseEngine().materialize(
@@ -101,7 +107,7 @@ async def test_groups_identical_messages_by_severity() -> None:
 async def test_wire_format_has_no_dependency_mode() -> None:
     parser = TimestampedLogParser()
     _, aggregates = await _run(parser, LOG)
-    (_data,) = json.loads(await ParseEngine().serialize(aggregates))["aggregates"]
+    (_data,) = json.loads(await ParseEngine().serialize(SerializeRequest(aggregates)))["aggregates"]
     (error,) = [group for group in aggregates[0].groups if group.severity == "ERROR"]
     assert isinstance(error, EvidenceGroup)
     assert error.pattern == "timestamped-log"
@@ -224,10 +230,10 @@ def _malformed(data: dict[str, Any], change: str) -> None:
 async def test_decoding_rejects_malformed_aggregates(change: str) -> None:
     parser = TimestampedLogParser()
     _, aggregates = await _run(parser, "2026-10-01T08:00:00+00:00 INFO ready\n")
-    document = json.loads(await ParseEngine().serialize(aggregates))
+    document = json.loads(await ParseEngine().serialize(SerializeRequest(aggregates)))
     _malformed(document["aggregates"][0], change)
     with pytest.raises(SerializationError):
-        await ParseEngine().deserialize(json.dumps(document))
+        await ParseEngine().deserialize(DeserializeRequest(json.dumps(document)))
 
 
 @pytest.mark.parametrize(
@@ -241,7 +247,7 @@ async def test_decoding_rejects_malformed_aggregates(change: str) -> None:
 )
 async def test_decoding_rejects_unknown_envelopes(text: str) -> None:
     with pytest.raises(SerializationError):
-        await ParseEngine().deserialize(text)
+        await ParseEngine().deserialize(DeserializeRequest(text))
 
 
 async def test_zero_events_materialize_to_nothing() -> None:
@@ -304,7 +310,9 @@ async def test_non_reproducible_parsers_retain_events() -> None:
     assert restored == result.events
 
     # Retained events survive the canonical encoding.
-    (decoded,) = await ParseEngine().deserialize(await ParseEngine().serialize((document,)))
+    engine = ParseEngine()
+    encoded = await engine.serialize(SerializeRequest((document,)))
+    (decoded,) = await engine.deserialize(DeserializeRequest(encoded))
     assert decoded == document
     assert await ParseEngine().materialize(
         MaterializeRequest(parser=parser, source="ignored", aggregates=(decoded,))
@@ -374,15 +382,17 @@ async def test_custom_message_function() -> None:
 async def test_aggregates_round_trip_through_the_parser_wire_format() -> None:
     parser = TimestampedLogParser()
     result, aggregates = await _run(parser, LOG)
-    text = await ParseEngine().serialize(aggregates)
+    text = await ParseEngine().serialize(SerializeRequest(aggregates))
     assert json.loads(text)["format"] == EvidenceCodec.FORMAT == "parsefabric.aggregates/1"
     assert "kind" not in json.loads(text)["aggregates"][0]
     assert " " not in text.replace("db timeout", "").replace("service started", "")
-    restored = await ParseEngine().deserialize(text)
+    restored = await ParseEngine().deserialize(DeserializeRequest(text))
     assert restored == aggregates
-    assert await ParseEngine().deserialize(text.encode()) == aggregates
+    assert await ParseEngine().deserialize(DeserializeRequest(text.encode())) == aggregates
     engine = ParseEngine()
-    assert await engine.deserialize(await engine.serialize(aggregates, indent=2)) == aggregates
+    pretty = await engine.serialize(SerializeRequest(aggregates, indent=2))
+    assert pretty.startswith('{\n  "format"')
+    assert await engine.deserialize(DeserializeRequest(pretty)) == aggregates
     assert EvidenceCodec().format == EvidenceCodec.FORMAT
     assert (
         await ParseEngine().materialize(
@@ -397,7 +407,7 @@ async def test_serialization_is_closed_to_parser_evidence() -> None:
     counts = await EventAggregator(group_by=("message",)).aggregate(events)
     assert all(isinstance(item, CountAggregate) for item in counts)
     with pytest.raises(TypeError, match="EvidenceCodec encodes EvidenceAggregate"):
-        await ParseEngine().serialize(counts)
+        await ParseEngine().serialize(SerializeRequest(counts))
     # Lossy counts keep their own plain JSON form, outside the evidence format.
     assert tuple(CountAggregate.from_dict(item.to_dict()) for item in counts) == counts
     assert not hasattr(Aggregate, "kind")

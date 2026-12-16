@@ -118,9 +118,7 @@ class EvidenceCodec(AggregateCodec):
             )
             if document["format"] != self.FORMAT:
                 raise ValueError(f"expected a {self.FORMAT} document")
-            aggregates = document["aggregates"]
-            if not isinstance(aggregates, list):
-                raise ValueError("aggregates must be a list")
+            aggregates = _json.require_array(document["aggregates"], "aggregates")
             return tuple(EvidenceAggregate.from_dict(item) for item in aggregates)
         except ValueError as error:
             raise SerializationError(f"invalid {self.FORMAT} document: {error}") from error

@@ -23,7 +23,12 @@ from parsefabric.engine import ParseEngine
 from parsefabric.errors import ParseError
 from parsefabric.models import JSONValue, ParseContext, ParsedEvent, ParseResult
 from parsefabric.parser import Parser
-from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
+from parsefabric.requests import (
+    AggregateRequest,
+    MaterializeRequest,
+    ParseRequest,
+    SerializeRequest,
+)
 
 DATA = Path(__file__).resolve().parent / "data"
 _DIALECT = "postgres"
@@ -165,7 +170,9 @@ async def main() -> None:
     for group in document.groups:
         for entry in group.evidence:
             print(" ", entry.occurrences, "x", list(entry.positions), entry.message)
-    metrics = await measure_compression(source, output=await engine.serialize((document,)))
+    metrics = await measure_compression(
+        source, output=await engine.serialize(SerializeRequest((document,)))
+    )
     print(
         "bytes:",
         metrics.input_bytes,

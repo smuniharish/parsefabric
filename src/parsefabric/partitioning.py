@@ -7,6 +7,7 @@ from collections.abc import AsyncIterable, AsyncIterator, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, override
 
+from parsefabric._validation import check_optional_identifiers, validated_identifier
 from parsefabric.observability import (
     LifecycleEvent,
     NullObservabilitySink,
@@ -44,6 +45,10 @@ class Partition:
     start_line: int
     start_offset: int
     content: str
+
+    def __post_init__(self) -> None:
+        validated_identifier("partition_id", self.partition_id)
+        check_optional_identifiers(source_id=self.source_id)
 
 
 async def _records(lines: Iterable[str] | AsyncIterable[str]) -> AsyncIterator[str]:
@@ -159,9 +164,10 @@ class LinePartitioner(Partitioner):
         Raises:
             CapabilityError: If the parser cannot parse line partitions.
             TypeError: If a record is not a string.
-            ValueError: If a record contains a line boundary or exceeds
-                ``max_bytes`` on its own.
+            ValueError: If ``source_id`` is invalid, a record contains a
+                line boundary or a record exceeds ``max_bytes`` on its own.
         """
+        check_optional_identifiers(source_id=source_id)
         capabilities.require_framing("line")
         buffer: list[str] = []
         byte_count = 0

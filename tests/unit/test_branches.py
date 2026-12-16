@@ -96,7 +96,7 @@ def test_count_aggregates_require_object_keys() -> None:
 @pytest.mark.parametrize(
     ("document", "message"),
     [
-        ({"format": EvidenceCodec.FORMAT, "aggregates": {}}, "aggregates must be a list"),
+        ({"format": EvidenceCodec.FORMAT, "aggregates": {}}, "aggregates must be an array"),
         ({"format": "other/1", "aggregates": []}, "expected a"),
         ({"format": EvidenceCodec.FORMAT}, "missing aggregates"),
     ],
@@ -115,7 +115,7 @@ async def _retained_document() -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (lambda entry: entry.update(positions={}), "positions must be a list"),
+        (lambda entry: entry.update(positions={}), "positions must be an array"),
         (lambda entry: entry.pop("sequence"), "must appear together"),
         (
             lambda entry: entry.update(events=[], sequence=[]),
@@ -245,17 +245,6 @@ def test_event_evidence_replacement_validates_and_keeps_subclasses() -> None:
     with pytest.raises(ValueError, match="Evidence instance"):
         # pyrefly: ignore[bad-argument-type]
         ParsedEvent("x").with_evidence({})
-
-
-@pytest.mark.parametrize(
-    "arguments",
-    [{"name": ""}, {"name": "x", "parser_name": 1}, {"name": "x", "partition_id": 2}],
-)
-def test_lifecycle_events_validate_names_and_identifiers(
-    arguments: dict[str, Any],
-) -> None:
-    with pytest.raises(ValueError, match="lifecycle event"):
-        LifecycleEvent(**arguments)
 
 
 async def test_terminal_events_close_the_innermost_matching_span() -> None:

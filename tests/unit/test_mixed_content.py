@@ -1,4 +1,6 @@
 from collections.abc import Callable
+from typing import Any
+from unittest.mock import PropertyMock
 
 import pytest
 
@@ -507,3 +509,33 @@ def test_fence_routes_validation() -> None:
         fence_routes={"json": shared},
     )
     assert parser.capabilities.deterministic
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"patterns": 1}, "patterns must be a non-text sequence"),
+        ({"patterns": ""}, "patterns must be a non-text sequence"),
+        ({"patterns": {}}, "patterns must be a non-text sequence"),
+        ({"patterns": [object()]}, "Pattern instances"),
+        ({"routes": None}, "routes must be a non-text sequence"),
+        ({"routes": b""}, "routes must be a non-text sequence"),
+        ({"routes": {}}, "routes must be a non-text sequence"),
+        ({"routes": [None]}, "pairs"),
+        ({"routes": [(RegexPattern("match", "x"),)]}, "pairs"),
+        ({"routes": [(RegexPattern("match", "x"), JSONParser(), None)]}, "pairs"),
+        ({"routes": [(object(), JSONParser())]}, "pairs"),
+        ({"routes": [(RegexPattern("match", "x"), object())]}, "pairs"),
+        ({"fence_routes": []}, "mapping"),
+        ({"fence_routes": "json"}, "mapping"),
+    ],
+)
+def test_mixed_content_rejects_malformed_collections(kwargs: dict[str, Any], message: str) -> None:
+    with pytest.raises(TypeError, match=message):
+        MixedContentParser(**kwargs)
+
+
+def test_mixed_content_rejects_invalid_routed_parser_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(JSONParser, "name", PropertyMock(return_value=" "))
+    with pytest.raises(ValueError, match="routed parser name"):
+        MixedContentParser(fence_routes={"json": JSONParser()})

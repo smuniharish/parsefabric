@@ -22,6 +22,7 @@ from parsefabric.aggregation import EvidenceAggregate
 from parsefabric.compression import measure_compression
 from parsefabric.engine import ParseEngine
 from parsefabric.errors import ParseError
+from parsefabric.requests import DeserializeRequest, SerializeRequest
 from tests.support.paths import ROOT
 from tests.support.summary_model import ScriptedModel, SummaryModel
 
@@ -285,7 +286,7 @@ def _entries(aggregates) -> int:
 
 def _aggregate_output(app: AppTest) -> list[EvidenceAggregate]:
     aggregates = asyncio.run(
-        ParseEngine().deserialize(_json_output(app, "Complete aggregates JSON"))
+        ParseEngine().deserialize(DeserializeRequest(_json_output(app, "Complete aggregates JSON")))
     )
     assert all(isinstance(item, EvidenceAggregate) for item in aggregates)
     return [item for item in aggregates if isinstance(item, EvidenceAggregate)]
@@ -414,7 +415,9 @@ def test_all_sample_and_configuration_combinations_render_consistently(
     assert json.loads(_json_output(app, "Complete ParseResult JSON")) == result.to_dict()
     assert result.llm_result is None
     metrics = asyncio.run(
-        measure_compression(source, output=asyncio.run(ParseEngine().serialize(aggregates)))
+        measure_compression(
+            source, output=asyncio.run(ParseEngine().serialize(SerializeRequest(aggregates)))
+        )
     )
     assert [metric.value for metric in app.metric[3:]] == [
         f"{metrics.input_bytes:,} B",

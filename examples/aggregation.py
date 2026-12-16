@@ -8,10 +8,12 @@ from pathlib import Path
 
 from parsefabric import (
     AggregateRequest,
+    DeserializeRequest,
     MaterializeRequest,
     ParseContext,
     ParseEngine,
     ParseRequest,
+    SerializeRequest,
     measure_compression,
 )
 from parsefabric.aggregation import EventAggregator
@@ -51,8 +53,8 @@ async def main() -> None:
                     f"lines {list(entry.positions)} {entry.message}"
                 )
 
-    stored = await engine.serialize(aggregates)
-    restored = await engine.deserialize(stored)
+    stored = await engine.serialize(SerializeRequest(aggregates))
+    restored = await engine.deserialize(DeserializeRequest(stored))
     events = await engine.materialize(
         MaterializeRequest(parser=parser, source=source, aggregates=restored, context=context)
     )
@@ -65,9 +67,8 @@ async def main() -> None:
     burst = await engine.parse(
         ParseRequest(parser=parser, source=incident, context=ParseContext(source_id="incident"))
     )
-    compact = await engine.serialize(
-        await engine.aggregate(AggregateRequest(parser=parser, events=burst.events))
-    )
+    burst_aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=burst.events))
+    compact = await engine.serialize(SerializeRequest(burst_aggregates))
     metrics = await measure_compression(incident, output=compact)
     print(
         f"{len(burst.events)} bursty lines: stored {metrics.output_bytes} of "

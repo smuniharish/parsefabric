@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Self
 
 from parsefabric._json import JSONValue, check_text, require_object
+from parsefabric._validation import check_optional_identifiers, validated_identifier
 
 __all__ = [
     "CapabilityError",
@@ -95,16 +96,11 @@ class ParseIssue:
     traceback: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.error_type, str) or not self.error_type:
-            raise ValueError("issue error_type must be a non-empty string")
-        check_text(self.error_type, "issue error_type")
+        validated_identifier("error_type", self.error_type)
         if not isinstance(self.message, str):
             raise ValueError("issue message must be a string")
         check_text(self.message, "issue message")
-        if self.source_id is not None:
-            if not isinstance(self.source_id, str):
-                raise ValueError("issue source_id must be a string or None")
-            check_text(self.source_id, "issue source_id")
+        check_optional_identifiers(source_id=self.source_id)
         if self.input_index is not None and (
             type(self.input_index) is not int or self.input_index < 0
         ):

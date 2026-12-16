@@ -14,7 +14,6 @@ an error instead of returning unchecked claims.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, TypedDict
@@ -48,6 +47,7 @@ __all__ = [
 ]
 
 DEFAULT_MAX_AGGREGATES = 10
+_DEFAULT_MAX_CONCURRENCY = 2
 DEFAULT_TASK = (
     "Summarize what happened in the source: the most important errors and "
     "warnings, how often each occurred, and on which lines."
@@ -208,7 +208,7 @@ class EvidenceSummary:
     Attributes:
         text: The rendered report.
         aggregates: Number of aggregates summarized.
-        batches: Number of batches reviewed concurrently.
+        batches: Number of batches reviewed.
         calls: Number of model calls made.
     """
 
@@ -275,8 +275,8 @@ class EvidenceSummarizer:
     Args:
         model: Any `LanguageModel`.
         max_aggregates: Most aggregate identities sent in one call; at least 2.
-        max_concurrency: Most batches reviewed at once; ``None`` reviews all
-            batches concurrently.
+        max_concurrency: Most batches reviewed at once; ``None`` (the
+            default) limits each summary to two concurrent reviews.
         max_revisions: Most repair rounds per batch.
         timeout: Seconds allowed for each model call; ``None`` waits
             indefinitely.
@@ -304,7 +304,7 @@ class EvidenceSummarizer:
         self._model = model
         self._max_aggregates = _validated_size("max_aggregates", max_aggregates, 2)
         self._max_concurrency = (
-            None
+            _DEFAULT_MAX_CONCURRENCY
             if max_concurrency is None
             else _validated_size("max_concurrency", max_concurrency, 1)
         )
@@ -393,21 +393,40 @@ class EvidenceSummarizer:
         ]
         severity_occurrences = _severity_inventory(fact for batch in batches for fact in batch)
         scope = _SourceScope(partial=len(batches) > 1, severity_occurrences=severity_occurrences)
-        limiter = (
-            asyncio.Semaphore(self._max_concurrency) if self._max_concurrency is not None else None
-        )
-        failed = asyncio.Event()
+        remaining = iter(enumerate(batches))
+        completed: dict[int, tuple[Claims, int]] = {}
+        stopped = False
+
+        async def review_batches() -> None:
+            nonlocal stopped
+            try:
+                for index, batch in remaining:
+                    if stopped:
+                        return
+                    completed[index] = await self._review_batch(batch, draft, scope)
+            except BaseException:
+                stopped = True
+                raise
+
         try:
             async with asyncio.TaskGroup() as group:
-                tasks = [
-                    group.create_task(self._review(batch, draft, scope, limiter, failed))
-                    for batch in batches
-                ]
+                workers = {
+                    group.create_task(review_batches())
+                    for _ in range(min(len(batches), self._max_concurrency))
+                }
+                # TaskGroup alone treats a child's cancellation as success.
+                while workers:
+                    finished, workers = await asyncio.wait(
+                        workers, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    for worker in finished:
+                        if worker.cancelled():
+                            worker.result()
         except BaseExceptionGroup as failures:
             # Surface the first failure itself so callers can catch it by type;
             # the group, with any concurrent failures, remains its cause.
             raise failures.exceptions[0] from failures
-        reviewed = [task.result() for task in tasks]
+        reviewed = [completed[index] for index in range(len(batches))]
         text = _render_report(
             [(claims, facts) for (claims, _), facts in zip(reviewed, batches, strict=True)],
             scope,
@@ -420,25 +439,6 @@ class EvidenceSummarizer:
             batches=len(batches),
             calls=sum(calls for _, calls in reviewed),
         )
-
-    async def _review(
-        self,
-        facts: tuple[Fact, ...],
-        draft: str | None,
-        scope: _SourceScope,
-        limiter: asyncio.Semaphore | None,
-        failed: asyncio.Event,
-    ) -> tuple[Claims, int]:
-        async with limiter or contextlib.nullcontext():
-            # A queued batch can acquire the limiter released by a failed one
-            # before the task group cancels it; never spend calls after that.
-            if failed.is_set():
-                raise asyncio.CancelledError
-            try:
-                return await self._review_batch(facts, draft, scope)
-            except BaseException:
-                failed.set()
-                raise
 
     async def _review_batch(
         self, facts: tuple[Fact, ...], draft: str | None, scope: _SourceScope

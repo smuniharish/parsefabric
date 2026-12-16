@@ -60,10 +60,21 @@ How much an aggregate stores depends on the parser's
 
 ## Store aggregates
 
-`await engine.serialize(aggregates)` encodes aggregates with the engine's
-[`AggregateCodec`](../extending/codecs.md). The default `EvidenceCodec` writes the versioned
-`parsefabric.aggregates/1` JSON format (pass `indent=2` for human reading),
-and `await engine.deserialize(text)` decodes and validates it:
+`SerializeRequest` snapshots a finite iterable of aggregates. Pass
+`indent=2` for readable output or omit it for compact output. Use
+`DeserializeRequest` to read encoded text or bytes:
+
+<!-- docs-test: skip -->
+```python
+from parsefabric import DeserializeRequest, SerializeRequest
+
+stored = await engine.serialize(SerializeRequest(aggregates, indent=2))
+restored = await engine.deserialize(DeserializeRequest(stored))
+```
+
+The engine delegates both operations to its
+[`AggregateCodec`](../extending/codecs.md). The default `EvidenceCodec`
+reads and writes the versioned `parsefabric.aggregates/1` JSON format:
 
 ```json
 {
@@ -90,7 +101,8 @@ and `await engine.deserialize(text)` decodes and validates it:
 }
 ```
 
-Decoding is strict. Unknown or missing fields, duplicate keys, non-finite
+Request construction rejects wrong types, blank input documents and negative
+indentation. The default codec also rejects unknown or missing fields, duplicate keys, non-finite
 numbers, inconsistent counts and invalid UTF-8 raise `SerializationError`,
 so a stored document is either fully valid or rejected.
 

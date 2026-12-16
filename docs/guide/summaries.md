@@ -110,7 +110,7 @@ returns a copy of the result with the report in `llm_result`.
 | --- | --- | --- |
 | `task` | Summarize the most important errors and warnings, how often each occurred, and on which lines | The question the report answers |
 | `max_aggregates` | 10 | Most aggregates sent to the model in one call; at least 2 |
-| `max_concurrency` | `None` | Most batches reviewed at once; `None` reviews all batches in parallel |
+| `max_concurrency` | `None` (two concurrent batches) | Most batches reviewed at once. Set a positive integer to override the default. |
 | `max_revisions` | 2 | Most repair rounds per batch |
 | `timeout` | `None` | Seconds allowed for each model call; `None` waits indefinitely |
 

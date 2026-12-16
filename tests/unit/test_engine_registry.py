@@ -1,6 +1,7 @@
 import asyncio
 import json
 from datetime import UTC, datetime
+from unittest.mock import PropertyMock
 
 import pytest
 import structlog
@@ -25,7 +26,7 @@ from parsefabric.observability import (
     OpenTelemetryObservabilitySink,
 )
 from parsefabric.parser import DeterministicParser, SemanticParser
-from parsefabric.registry import InMemoryParserRegistry
+from parsefabric.registry import InMemoryParserRegistry, ParserMetadata
 from parsefabric.requests import (
     AggregateRequest,
     BatchParseRequest,
@@ -111,6 +112,30 @@ class SlowSemanticParser(SemanticParser):
         await asyncio.sleep(0.005)
         self.active -= 1
         return ParseResult(events=(ParsedEvent("slow", {"value": source}),))
+
+
+@pytest.mark.parametrize(("field", "value"), [("name", " "), ("version", "1 "), ("name", 3)])
+async def test_registry_rejects_bad_plugin_identity_atomically(
+    monkeypatch: pytest.MonkeyPatch, field: str, value: object
+) -> None:
+    registry = InMemoryParserRegistry()
+    monkeypatch.setattr(AsyncEchoParser, field, PropertyMock(return_value=value))
+    with pytest.raises(ValueError, match=f"parser {field}"):
+        await registry.register_all((ApplicationLogParser(), AsyncEchoParser()))
+    assert await registry.names() == ()
+
+
+async def test_registry_preserves_names_but_rejects_whitespace_in_lookups() -> None:
+    registry = InMemoryParserRegistry()
+    parser = AsyncEchoParser()
+    await registry.register(parser)
+    with pytest.raises(ValueError, match="parser name"):
+        await registry.get(f" {parser.name}")
+    with pytest.raises(ValueError, match="parser name"):
+        await registry.unregister(f"{parser.name} ")
+    assert await registry.get(parser.name) is parser
+    with pytest.raises(ValueError, match="parser_type"):
+        ParserMetadata(parser.name, parser.version, " ", parser.capabilities)
 
 
 async def test_engine_enriches_result_and_emits_lifecycle() -> None:

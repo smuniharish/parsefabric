@@ -4,15 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, Self
+from typing import Self
 
 from parsefabric._json import (
     JSONScalar,
     JSONValue,
     check_text,
     copy_json,
+    require_array,
     require_object,
 )
+from parsefabric._validation import check_optional_identifiers, validated_identifier
 from parsefabric.errors import ParseIssue
 
 __all__ = [
@@ -31,15 +33,6 @@ type Attributes = dict[str, JSONValue]
 
 SCHEMA_VERSION = "1"
 """Version of the event and parse result JSON representations."""
-
-
-def _check_identifiers(what: str, *values: object) -> None:
-    for value in values:
-        if value is not None:
-            if not isinstance(value, str):
-                raise ValueError(f"{what} must be strings")
-            if not value.isascii():
-                check_text(value, what)
 
 
 def _check_integer(value: object, name: str, *, minimum: int) -> None:
@@ -68,6 +61,9 @@ def _optional_time(value: object, what: str) -> datetime | None:
 class ParseContext:
     """Caller-supplied description of where one input comes from.
 
+    Identifiers are non-empty Unicode strings without surrounding whitespace.
+    They are kept unchanged; use ``None`` when an identifier is unknown.
+
     Attributes:
         source_id: Identifier of the source document; recorded in evidence.
         correlation_id: Identifier that correlates related parses.
@@ -82,11 +78,10 @@ class ParseContext:
     source_offset: int | None = None
 
     def __post_init__(self) -> None:
-        _check_identifiers(
-            "source, correlation, and partition identifiers",
-            self.source_id,
-            self.correlation_id,
-            self.partition_id,
+        check_optional_identifiers(
+            source_id=self.source_id,
+            correlation_id=self.correlation_id,
+            partition_id=self.partition_id,
         )
         _check_integer(self.source_offset, "source_offset", minimum=0)
 
@@ -137,14 +132,13 @@ class Evidence:
     correlation_id: str | None = None
 
     def __post_init__(self) -> None:
-        _check_identifiers(
-            "evidence identifiers",
-            self.source_id,
-            self.parser_name,
-            self.parser_version,
-            self.pattern_name,
-            self.partition_id,
-            self.correlation_id,
+        check_optional_identifiers(
+            source_id=self.source_id,
+            parser_name=self.parser_name,
+            parser_version=self.parser_version,
+            pattern_name=self.pattern_name,
+            partition_id=self.partition_id,
+            correlation_id=self.correlation_id,
         )
         _check_integer(self.start_offset, "start_offset", minimum=0)
         _check_integer(self.end_offset, "end_offset", minimum=0)
@@ -226,9 +220,7 @@ class ParsedEvent:
     evidence: Evidence = _NO_EVIDENCE
 
     def __post_init__(self) -> None:
-        if not isinstance(self.event_type, str) or not self.event_type:
-            raise ValueError("event_type must be a non-empty string")
-        check_text(self.event_type, "event_type")
+        validated_identifier("event_type", self.event_type)
         if not isinstance(self.attributes, dict):
             raise ValueError("event attributes must be a JSON object")
         object.__setattr__(self, "attributes", copy_json(self.attributes, "event attributes"))
@@ -335,9 +327,7 @@ class PatternStatistic:
     matches: int
 
     def __post_init__(self) -> None:
-        if not isinstance(self.pattern_name, str) or not self.pattern_name:
-            raise ValueError("pattern name must be a non-empty string")
-        check_text(self.pattern_name, "pattern name")
+        validated_identifier("pattern_name", self.pattern_name)
         if type(self.matches) is not int or self.matches < 0:
             raise ValueError("match count must be a non-negative integer")
 
@@ -374,13 +364,6 @@ _RESULT_FIELDS = frozenset(
         "pattern_statistics",
     )
 )
-
-
-def _list(fields: dict[str, Any], name: str) -> list[Any]:
-    value = fields[name]
-    if not isinstance(value, list):
-        raise ValueError(f"result {name} must be an array")
-    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,11 +407,10 @@ class ParseResult:
         if len(names) != len(set(names)):
             raise ValueError("result pattern statistics must have unique names")
         object.__setattr__(self, "pattern_statistics", statistics)
-        _check_identifiers(
-            "result parser and correlation identifiers",
-            self.parser_name,
-            self.parser_version,
-            self.correlation_id,
+        check_optional_identifiers(
+            parser_name=self.parser_name,
+            parser_version=self.parser_version,
+            correlation_id=self.correlation_id,
         )
         if self.llm_result is not None and (
             not isinstance(self.llm_result, str) or not self.llm_result.strip()
@@ -475,11 +457,18 @@ class ParseResult:
         if fields["schema_version"] != SCHEMA_VERSION:
             raise ValueError(f"unsupported result schema version: {fields['schema_version']!r}")
         return cls(
-            events=tuple(ParsedEvent.from_dict(item) for item in _list(fields, "events")),
-            warnings=tuple(_list(fields, "warnings")),
-            errors=tuple(ParseIssue.from_dict(item) for item in _list(fields, "errors")),
+            events=tuple(
+                ParsedEvent.from_dict(item)
+                for item in require_array(fields["events"], "result events")
+            ),
+            warnings=tuple(require_array(fields["warnings"], "result warnings")),
+            errors=tuple(
+                ParseIssue.from_dict(item)
+                for item in require_array(fields["errors"], "result errors")
+            ),
             pattern_statistics=tuple(
-                PatternStatistic.from_dict(item) for item in _list(fields, "pattern_statistics")
+                PatternStatistic.from_dict(item)
+                for item in require_array(fields["pattern_statistics"], "result pattern_statistics")
             ),
             parser_name=fields["parser_name"],
             parser_version=fields["parser_version"],

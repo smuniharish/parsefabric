@@ -95,7 +95,7 @@ async def test_batches_run_in_parallel_and_render_without_synthesis() -> None:
 
     assert (summary.batches, summary.calls) == (5, 10)
     assert sorted(_stages(model)) == ["critic"] * 5 + ["draft"] * 5
-    assert model._peak == 5
+    assert model._peak == 2
     assert len(summary.text.splitlines()) == 102
     assert 'source "s", lines 1]' in summary.text.splitlines()[2]
     assert 'source "s", lines 100]' in summary.text.splitlines()[-1]
@@ -109,27 +109,117 @@ async def test_many_batches_do_not_need_lossy_partial_summaries() -> None:
     assert len(summary.text.splitlines()) == 9
 
 
-async def test_max_concurrency_caps_parallel_calls() -> None:
-    model = _Recorder()
-    summarizer = EvidenceSummarizer(model, max_aggregates=2, max_concurrency=2)
-    summary = await summarizer.summarize(await _event_types(8))
-    assert summary.batches == 4
-    assert model._peak == 2
+@pytest.mark.parametrize(("limit", "peak"), [(None, 2), (1, 1), (3, 3)])
+async def test_many_batches_use_only_bounded_worker_tasks(limit: int | None, peak: int) -> None:
+    workers: set[asyncio.Task[object] | None] = set()
+
+    class TracedModel(SummaryModel):
+        async def complete(self, messages: Sequence[ChatMessage]) -> str:
+            workers.add(asyncio.current_task())
+            return await super().complete(messages)
+
+    model = TracedModel()
+    summarizer = EvidenceSummarizer(model, max_aggregates=2, max_concurrency=limit)
+    summary = await summarizer.summarize(await _event_types(117))
+    assert (summary.batches, summary.calls) == (59, 118)
+    assert model._peak == len(workers) == peak
+    assert all(worker is not None and worker.done() for worker in workers)
 
 
-async def test_queued_batch_never_calls_the_model_after_a_failure() -> None:
+@pytest.mark.parametrize("concurrency", [1, 3])
+async def test_queued_batch_never_calls_the_model_after_a_failure(concurrency: int) -> None:
+    failure = RuntimeError("model down")
+
     class Failing(LanguageModel):
         calls = 0
 
         async def complete(self, messages: Sequence[ChatMessage]) -> str:
             self.calls += 1
-            raise RuntimeError("model down")
+            raise failure
 
     model = Failing()
-    summarizer = EvidenceSummarizer(model, max_aggregates=2, max_concurrency=1)
-    with pytest.raises(RuntimeError, match="model down"):
+    summarizer = EvidenceSummarizer(model, max_aggregates=2, max_concurrency=concurrency)
+    with pytest.raises(RuntimeError, match="model down") as caught:
         await summarizer.summarize(await _event_types(6))
+    assert caught.value is failure
     assert model.calls == 1
+
+
+async def test_out_of_order_batch_completion_keeps_report_order() -> None:
+    second_reviewed = asyncio.Event()
+
+    class Unordered(SummaryModel):
+        async def complete(self, messages: Sequence[ChatMessage]) -> str:
+            facts = json.loads(_payload(messages))["facts"]
+            first_batch = facts[0]["event_type"] == "a0"
+            if first_batch:
+                await second_reviewed.wait()
+            reply = await super().complete(messages)
+            if not first_batch and "Critique structured claims" in messages[0].content:
+                second_reviewed.set()
+            label = "Primary observation" if first_batch else "Secondary observation"
+            return reply.replace(self.label, label)
+
+    model = Unordered()
+    async with asyncio.timeout(5):
+        summary = await EvidenceSummarizer(model, max_aggregates=2).summarize(await _event_types(4))
+    for line, label, position in zip(
+        summary.text.splitlines()[2:],
+        ["Primary observation"] * 2 + ["Secondary observation"] * 2,
+        range(1, 5),
+        strict=True,
+    ):
+        assert label in line
+        assert f'[source "s", lines {position}]' in line
+
+
+@pytest.mark.parametrize("outcome", ["caller cancellation", "model cancellation", "model failure"])
+async def test_cancel_or_failure_waits_for_every_worker_to_clean_up(outcome: str) -> None:
+    started = asyncio.Event()
+    finish = asyncio.Event()
+    never = asyncio.Event()
+    workers: list[asyncio.Task[object]] = []
+    cleaned: set[int] = set()
+    failure = RuntimeError("model failed")
+
+    class Blocking(LanguageModel):
+        async def complete(self, messages: Sequence[ChatMessage]) -> str:
+            task = asyncio.current_task()
+            assert task is not None
+            index = len(workers)
+            workers.append(task)
+            if index == 1:
+                started.set()
+            try:
+                if index == 0:
+                    await finish.wait()
+                    if outcome == "model cancellation":
+                        raise asyncio.CancelledError("model cancelled")
+                    raise failure
+                await never.wait()
+                pytest.fail("the test never releases this worker")
+            finally:
+                await asyncio.sleep(0)
+                cleaned.add(index)
+
+    summarizer = EvidenceSummarizer(Blocking(), max_aggregates=2)
+    async with asyncio.timeout(5):
+        pending = asyncio.create_task(summarizer.summarize(await _event_types(10)))
+        await started.wait()
+        if outcome == "caller cancellation":
+            pending.cancel("caller cancelled")
+        else:
+            finish.set()
+        if outcome == "model failure":
+            with pytest.raises(RuntimeError) as caught:
+                await pending
+            assert caught.value is failure
+        else:
+            message = outcome.replace("cancellation", "cancelled")
+            with pytest.raises(asyncio.CancelledError, match=message):
+                await pending
+    assert cleaned == {0, 1}
+    assert all(worker.done() for worker in workers)
 
 
 async def test_model_reads_serialized_aggregates_not_raw_input() -> None:
@@ -162,8 +252,9 @@ def test_configuration_is_validated() -> None:
         with pytest.raises(ValueError, match="max_aggregates"):
             # pyrefly: ignore[bad-argument-type]
             EvidenceSummarizer(model, max_aggregates=value)
-    with pytest.raises(ValueError, match="max_concurrency"):
-        EvidenceSummarizer(model, max_concurrency=0)
+    for limit in (0, -1):
+        with pytest.raises(ValueError, match="max_concurrency"):
+            EvidenceSummarizer(model, max_concurrency=limit)
     with pytest.raises(ValueError, match="max_revisions"):
         EvidenceSummarizer(model, max_revisions=True)
     with pytest.raises(ValueError, match="task"):

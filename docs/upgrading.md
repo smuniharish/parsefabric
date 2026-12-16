@@ -2,12 +2,13 @@
 
 ParseFabric 2.0 gives every engine operation one request object, runs every
 parse on the engine's execution backend, and adds provenance recording. This
-page maps each 1.x call to its 2.0 form. The [changelog](changelog.md) lists
-everything that changed.
+page maps each 1.x call to its 2.0 form and shows how to use the current
+development API. The [changelog](changelog.md) distinguishes released and
+unreleased changes.
 
 ## Engine
 
-Every engine operation takes exactly one request object from
+In the current development API, every engine operation takes one request object from
 `parsefabric` (also importable from `parsefabric.requests`), and
 `ParseEngine` takes keyword arguments only.
 
@@ -22,7 +23,12 @@ Every engine operation takes exactly one request object from
 | `await engine.aggregate(parser, events)` | `await engine.aggregate(AggregateRequest(parser=parser, events=events))` |
 | `await engine.merge_aggregates(parser, partials)` | `await engine.merge_aggregates(MergeRequest(parser=parser, aggregates=partials))` |
 | `await engine.materialize(parser, source, aggregates, context)` | `await engine.materialize(MaterializeRequest(parser=parser, source=source, aggregates=aggregates, context=context))` |
-| `serialize`, `deserialize` | Unchanged |
+
+### Aggregate storage on `main`
+
+Wrap the aggregates and optional indentation in `SerializeRequest` before
+calling `serialize`. Wrap the encoded document in `DeserializeRequest` before
+calling `deserialize`. See [the storage example](guide/aggregation.md#store-aggregates).
 
 Things to know about the request objects:
 
@@ -36,7 +42,11 @@ Things to know about the request objects:
 - `max_concurrency` above 1 with a parser that is not `parallel_safe` raises
   `CapabilityError` when the request is built.
 - Requests validate their fields when they are built and raise `TypeError`
-  or `ValueError`.
+  or `ValueError`. A wrong request class raises `TypeError` before work starts.
+- Stored aggregate documents do not need conversion. See
+  [identifier validation](guide/parsing.md#identifier-validation) for accepted
+  identifiers. For evidence summaries, omitting `max_concurrency` or passing
+  `None` limits reviews to two concurrent batches.
 
 See [parsing](guide/parsing.md#batches-and-streams) for examples.
 

@@ -237,6 +237,13 @@ def dumps(value: object, *, indent: int | None = None, sort_keys: bool = False) 
     )
 
 
+def require_array(value: object, what: str) -> list[Any]:
+    """Return a decoded JSON array or raise ``ValueError`` naming the field."""
+    if not isinstance(value, list):
+        raise ValueError(f"{what} must be an array")
+    return value
+
+
 def require_object(
     value: object,
     what: str,

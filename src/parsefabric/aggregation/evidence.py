@@ -26,8 +26,10 @@ from parsefabric._json import (
     check_text,
     copy_json,
     dumps,
+    require_array,
     require_object,
 )
+from parsefabric._validation import check_optional_identifiers
 from parsefabric.aggregation.base import Aggregate, Aggregator
 from parsefabric.errors import CapabilityError, IntegrityError
 from parsefabric.models import JSONValue, ParsedEvent
@@ -165,11 +167,11 @@ class EvidenceGroup:
     evidence: tuple[EvidenceEntry, ...]
 
     def __post_init__(self) -> None:
-        for value in (self.pattern, self.severity):
-            if value is not None:
-                if not isinstance(value, str):
-                    raise ValueError("pattern and severity must be strings or None")
-                check_text(value, "pattern and severity")
+        check_optional_identifiers(pattern=self.pattern)
+        if self.severity is not None:
+            if not isinstance(self.severity, str):
+                raise ValueError("severity must be a string or None")
+            check_text(self.severity, "severity")
         if (
             not isinstance(self.evidence, tuple)
             or not self.evidence
@@ -213,11 +215,11 @@ class EvidenceAggregate(Aggregate):
     @override
     def __post_init__(self) -> None:
         Aggregate.__post_init__(self)
-        for value in (self.source_id, self.parser_name, self.parser_version):
-            if value is not None:
-                if not isinstance(value, str):
-                    raise ValueError("source, parser name, and version must be str or None")
-                check_text(value, "source, parser name, and version")
+        check_optional_identifiers(
+            source_id=self.source_id,
+            parser_name=self.parser_name,
+            parser_version=self.parser_version,
+        )
         if (
             not isinstance(self.groups, tuple)
             or not self.groups
@@ -257,9 +259,7 @@ class EvidenceAggregate(Aggregate):
     @classmethod
     @override
     def _fields_from_dict(cls, fields: dict[str, Any]) -> dict[str, Any]:
-        groups = fields["groups"]
-        if not isinstance(groups, list):
-            raise ValueError("groups must be a list")
+        groups = require_array(fields["groups"], "groups")
         return {
             "source_id": fields["source_id"],
             "parser_name": fields["parser_name"],
@@ -281,19 +281,14 @@ def _entry_to_wire(entry: EvidenceEntry) -> dict[str, JSONValue]:
     return data
 
 
-def _list(fields: dict[str, Any], key: str) -> list[Any]:
-    value = fields[key]
-    if not isinstance(value, list):
-        raise ValueError(f"{key} must be a list")
-    return value
-
-
 def _group_from_dict(data: object) -> EvidenceGroup:
     fields = require_object(data, "evidence group", _GROUP_FIELDS)
     return EvidenceGroup(
         pattern=fields["pattern"],
         severity=fields["severity"],
-        evidence=tuple(_entry_from_dict(entry) for entry in _list(fields, "evidence")),
+        evidence=tuple(
+            _entry_from_dict(entry) for entry in require_array(fields["evidence"], "evidence")
+        ),
     )
 
 
@@ -304,15 +299,15 @@ def _entry_from_dict(data: object) -> EvidenceEntry:
     events: tuple[ParsedEvent, ...] = ()
     sequence: tuple[int, ...] = ()
     if "events" in fields:
-        retained = _list(fields, "events")
+        retained = require_array(fields["events"], "events")
         if not retained:
             raise ValueError("retained events must not be empty")
         events = tuple(ParsedEvent.from_dict(event) for event in retained)
-        sequence = tuple(_list(fields, "sequence"))
+        sequence = tuple(require_array(fields["sequence"], "sequence"))
     return EvidenceEntry(
         message=fields["message"],
         occurrences=fields["occurrences"],
-        positions=tuple(_list(fields, "positions")),
+        positions=tuple(require_array(fields["positions"], "positions")),
         events=events,
         sequence=sequence,
     )

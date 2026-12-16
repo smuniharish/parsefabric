@@ -30,6 +30,7 @@ from parsefabric.compression import CompressionMetrics, measure_compression
 from parsefabric.engine import ParseEngine
 from parsefabric.errors import ParseError
 from parsefabric.llm import LanguageModel
+from parsefabric.requests import SerializeRequest
 
 if TYPE_CHECKING:
     from parsefabric.aggregation import EvidenceAggregate
@@ -50,12 +51,12 @@ async def _parse(source: str, options: PlaygroundOptions) -> ParseRun:
     async with configured as model:
         result, aggregates = await run_parse(source, options, model=model)
     engine = ParseEngine()
-    compact = await engine.serialize(aggregates)
+    compact = await engine.serialize(SerializeRequest(aggregates))
     return ParseRun(
         result,
         aggregates,
         compact,
-        await engine.serialize(aggregates, indent=2),
+        await engine.serialize(SerializeRequest(aggregates, indent=2)),
         await measure_compression(source, output=compact),
     )
 
@@ -201,7 +202,7 @@ def main() -> None:
     st.subheader("Final aggregated output")
     st.caption(
         "The canonical parsefabric.aggregates/1 document from "
-        "ParseEngine.serialize(), shown indented; sizes are measured on its compact "
+        "the engine codec, shown indented; sizes are measured on its compact "
         "form. Each evidence entry has a message, occurrences, and the 1-based "
         "line positions of its events in the input. The SHA-256 checksum covers "
         "every complete event."

@@ -24,7 +24,13 @@ from parsefabric.execution import (
 )
 from parsefabric.parser import DeterministicParser
 from parsefabric.patterns import RegexPattern
-from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
+from parsefabric.requests import (
+    AggregateRequest,
+    DeserializeRequest,
+    MaterializeRequest,
+    ParseRequest,
+    SerializeRequest,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -83,7 +89,8 @@ async def parse_and_verify(job: Job, engine: ParseEngine) -> JobResult:
         if event.evidence.end_offset != offset:
             raise AssertionError("load byte span does not match the input")
     aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
-    decoded = await engine.deserialize(await engine.serialize(aggregates))
+    encoded = await engine.serialize(SerializeRequest(aggregates))
+    decoded = await engine.deserialize(DeserializeRequest(encoded))
     restored = await engine.materialize(
         MaterializeRequest(parser=parser, source=source, aggregates=decoded, context=context)
     )

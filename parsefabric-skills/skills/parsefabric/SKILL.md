@@ -55,8 +55,9 @@ from parsefabric.patterns import RegexPattern
    `engine.parse_batch` or `engine.parse_stream` with a `BatchParseRequest`
    of `ParseInput(source, context)` items; set `continue_on_error=True` when
    one bad input must not stop the batch, and read each `result.errors`.
-5. To store events, aggregate one source document at a time, serialize, and
-   prove that `materialize` rebuilds them. Read
+5. To store events, aggregate one source document at a time, encode with
+   `SerializeRequest`, read back with `DeserializeRequest`, and prove that
+   `materialize` rebuilds them. Read
    [references/storage.md](references/storage.md).
 6. For many inputs, large files, or clusters, read
    [references/execution.md](references/execution.md). For telemetry, read
@@ -95,6 +96,8 @@ from parsefabric.patterns import RegexPattern
   sinks, provenance recorders and models in application code and pass them
   in as `ParseEngine(backend=..., sink=..., provenance=...)`.
 - Pass `context` to `Parser.parse` by keyword: `parser.parse(text, context=ctx)`.
+- Use non-empty Unicode strings without surrounding whitespace for source,
+  correlation and partition IDs, and pass `None` for an unknown optional ID.
 - Redact secrets and personal data before parsing when results are stored or
   sent to a model; events keep the text they describe.
 - Never compile regular expressions supplied by untrusted users.

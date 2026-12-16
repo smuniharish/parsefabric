@@ -55,14 +55,15 @@ aggregates.
 
 | Argument | Purpose |
 | --- | --- |
-| `patterns` | Line patterns; replaces the default `log-level` pattern |
-| `routes` | `(selector, parser)` pairs, tried in order |
-| `fence_routes` | Parser for each lowercase fence language tag, such as `{"sql": SQLParser()}` |
+| `patterns` | A sequence of `Pattern` instances; replaces the default `log-level` pattern |
+| `routes` | A sequence of `(Pattern, Parser)` pairs, tried in order |
+| `fence_routes` | A mapping from lowercase fence language tags to parsers, such as `{"sql": SQLParser()}` |
 | `code_detector` | `CodeDetector` for unfenced code and untagged fences; `None` turns detection off |
 
 Pattern and selector names must be unique, and `code`, `code_fence` and
 `other` are reserved. Routed parsers that share a name must be the same
-instance, and a parser cannot route to itself.
+instance, and a parser cannot route to itself. These checks run when the parser
+is constructed, before it reads any input.
 
 !!! note "Selectors decide, parsers interpret"
 

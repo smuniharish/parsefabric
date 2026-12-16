@@ -6,8 +6,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `SerializeRequest` and `DeserializeRequest` complete the request-object API.
+
 ### Changed
 
+- Pass a request object to `ParseEngine.serialize` and `ParseEngine.deserialize`.
+  The codec contract and stored document format are unchanged.
+- Identifiers must be non-empty Unicode strings without surrounding whitespace.
+- Evidence summaries review up to two batches at once by default, using
+  bounded workers and keeping the report in source order.
 - Update the optional agxai integration to agxai 2.x request models, and raise
   the minimum supported agxai release to 2.0.2.
 - Refresh runtime, example, and development dependencies from stable PyPI
@@ -18,6 +27,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Reject the wrong request type before engine work starts, and report
+  malformed mixed-content patterns and routes at construction.
 - Finish recorder-owned agxai runs according to recording failures and
   cancellation, retaining related parse and finalization errors.
 - Retry failed code-detection grammar downloads with backoff, discarding a

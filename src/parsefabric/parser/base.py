@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Generic, cast
 
 from typing_extensions import TypeVar
 
+from parsefabric._validation import validated_identifier
 from parsefabric.aggregation import Aggregate, EvidenceAggregate, EvidenceAggregator
 from parsefabric.models import Evidence, ParseContext, ParsedEvent, ParseResult
 
@@ -22,10 +23,10 @@ AggregateT_co = TypeVar("AggregateT_co", bound=Aggregate, covariant=True, defaul
 
 
 def validated_identity(name: object, version: object) -> tuple[str, str]:
-    """Return a parser name and version if both are non-empty strings."""
-    if not isinstance(name, str) or not name or not isinstance(version, str) or not (version):
-        raise ValueError("parser name and version must not be empty strings")
-    return name, version
+    """Return a validated parser name and version."""
+    return validated_identifier("parser name", name), validated_identifier(
+        "parser version", version
+    )
 
 
 class Parser(ABC, Generic[AggregateT_co]):

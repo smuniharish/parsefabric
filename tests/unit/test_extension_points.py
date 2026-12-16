@@ -26,7 +26,13 @@ from parsefabric.observability import (
 )
 from parsefabric.partitioning import LinePartitioner
 from parsefabric.registry import ParserRegistry
-from parsefabric.requests import AggregateRequest, MaterializeRequest, ParseRequest
+from parsefabric.requests import (
+    AggregateRequest,
+    DeserializeRequest,
+    MaterializeRequest,
+    ParseRequest,
+    SerializeRequest,
+)
 from tests.support.aio import collect
 
 if TYPE_CHECKING:
@@ -127,9 +133,10 @@ async def test_engine_uses_and_validates_its_components() -> None:
             events=(await engine.parse(ParseRequest(parser=parser, source="x"))).events,
         )
     )
-    assert (await engine.serialize(aggregates)).startswith('{"FORMAT":"PARSEFABRIC.')
+    encoded = await engine.serialize(SerializeRequest(aggregates))
+    assert encoded.startswith('{"FORMAT":"PARSEFABRIC.')
     with pytest.raises(NotImplementedError):
-        await engine.deserialize("{}")
+        await engine.deserialize(DeserializeRequest("{}"))
     with pytest.raises(TypeError, match="ObservabilitySink"):
         # pyrefly: ignore[bad-argument-type]
         ParseEngine(sink=object())

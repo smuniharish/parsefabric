@@ -311,16 +311,16 @@ def test_pattern_identity_is_read_only_and_matches_are_independent() -> None:
 
 
 @pytest.mark.parametrize(
-    "build",
+    ("build", "field"),
     [
-        lambda: DeterministicParser([], name=""),
-        lambda: DeterministicParser([], name="x", version=""),
+        (lambda: DeterministicParser([], name=""), "name"),
+        (lambda: DeterministicParser([], name="x", version=""), "version"),
         # pyrefly: ignore[bad-argument-type]
-        lambda: DeterministicParser([], name=1),
+        (lambda: DeterministicParser([], name=1), "name"),
     ],
 )
-def test_parser_identities_are_validated(build: Any) -> None:
-    with pytest.raises(ValueError, match="name and version"):
+def test_parser_identities_are_validated(build: Any, field: str) -> None:
+    with pytest.raises(ValueError, match=rf"^parser {field} must be a non-empty string$"):
         build()
 
 

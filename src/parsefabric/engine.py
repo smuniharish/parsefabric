@@ -1,4 +1,4 @@
-"""Run parse requests on an execution backend; aggregate, merge and materialize evidence."""
+"""Run parse requests and aggregate, materialize or serialize their evidence."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from parsefabric._validation import validated_timeout
+from parsefabric.aggregation import Aggregate
 from parsefabric.codecs import AggregateCodec, EvidenceCodec
 from parsefabric.errors import CapabilityError, ParseIssue, ProvenanceError
 from parsefabric.execution import AsyncExecutionBackend, ExecutionBackend
@@ -23,14 +24,21 @@ from parsefabric.observability import (
     publish,
 )
 from parsefabric.provenance import ProvenanceRecord, ProvenanceRecorder
-from parsefabric.requests import BatchParseRequest, ParseInput, ParseRequest
+from parsefabric.requests import (
+    AggregateRequest,
+    BatchParseRequest,
+    DeserializeRequest,
+    MaterializeRequest,
+    MergeRequest,
+    ParseInput,
+    ParseRequest,
+    SerializeRequest,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from parsefabric.aggregation import Aggregate
     from parsefabric.parser import Parser
-    from parsefabric.requests import AggregateRequest, MaterializeRequest, MergeRequest
 
 __all__ = [
     "ParseEngine",
@@ -72,6 +80,7 @@ class ParseEngine:
     per-parse timeout, where lifecycle events and provenance records go and
     how aggregates are stored. The application owns the backend, the sink and
     the recorder, and closes them.
+    Passing the wrong request type raises ``TypeError`` before work starts.
 
     Args:
         backend: Where parses run. Defaults to `AsyncExecutionBackend`,
@@ -345,7 +354,7 @@ class ParseEngine:
             llm_result=result.llm_result,
         )
 
-    async def parse_stream(self, request: BatchParseRequest) -> AsyncIterator[ParseResult]:
+    def parse_stream(self, request: BatchParseRequest) -> AsyncIterator[ParseResult]:
         """Parse a stream of inputs, yielding each result as soon as it is ready.
 
         At most ``request.max_concurrency`` parses are in flight and inputs
@@ -367,9 +376,14 @@ class ParseEngine:
                 input is not a `ParseInput`.
             Exception: The first failure when ``continue_on_error`` is false.
         """
-        async with self._indexed(request) as results:
-            async for _, result in results:
-                yield result
+        indexed = self._indexed(request)
+
+        async def stream() -> AsyncIterator[ParseResult]:
+            async with indexed as results:
+                async for _, result in results:
+                    yield result
+
+        return stream()
 
     async def parse_batch(self, request: BatchParseRequest) -> tuple[ParseResult, ...]:
         """Parse a finite batch and return every result in input order.
@@ -382,6 +396,9 @@ class ParseEngine:
 
         Returns:
             The enriched results in input order.
+
+        Raises:
+            TypeError: If ``request`` is not a `BatchParseRequest`.
         """
         async with self._indexed(request) as results:
             collected = [item async for item in results]
@@ -404,8 +421,10 @@ class ParseEngine:
             The aggregates; lossless `EvidenceAggregate` items by default.
 
         Raises:
+            TypeError: If ``request`` is not an `AggregateRequest`.
             CapabilityError: If the parser is not aggregatable.
         """
+        _check_type(request, AggregateRequest, "request")
         parser = request.parser
         return await self._observe_aggregation(parser, lambda: parser.aggregate(request.events))
 
@@ -421,9 +440,11 @@ class ParseEngine:
             The combined aggregates.
 
         Raises:
+            TypeError: If ``request`` is not a `MergeRequest`.
             CapabilityError: If the parser is not aggregatable or the
                 aggregates split one source document.
         """
+        _check_type(request, MergeRequest, "request")
         parser = request.parser
         return await self._observe_aggregation(
             parser, lambda: parser.merge_aggregates(request.aggregates)
@@ -465,9 +486,11 @@ class ParseEngine:
             The verified original events in source order.
 
         Raises:
+            TypeError: If ``request`` is not a `MaterializeRequest`.
             CapabilityError: If the parser's aggregator is lossy.
             IntegrityError: If the events do not reproduce the aggregates.
         """
+        _check_type(request, MaterializeRequest, "request")
         parser = request.parser
         selected = tuple(request.aggregates)
         aggregator = parser.aggregator
@@ -502,31 +525,37 @@ class ParseEngine:
         await self._emit("MaterializeCompleted", parser, event_count=len(result))
         return result
 
-    async def serialize(self, aggregates: Iterable[Aggregate], *, indent: int | None = None) -> str:
+    async def serialize(self, request: SerializeRequest) -> str:
         """Encode aggregates with the engine's `codec`.
 
         Args:
-            aggregates: Aggregates to store or transport.
-            indent: Indentation for human reading, if the codec supports it.
+            request: Aggregates to store or transport and optional indentation.
 
         Returns:
             The encoded document.
-        """
-        return await self._codec.encode(aggregates, indent=indent)
 
-    async def deserialize(self, data: str | bytes) -> tuple[Aggregate, ...]:
+        Raises:
+            TypeError: If ``request`` is not a `SerializeRequest` or the
+                codec does not support one of the aggregate types.
+        """
+        _check_type(request, SerializeRequest, "request")
+        return await self._codec.encode(request.aggregates, indent=request.indent)
+
+    async def deserialize(self, request: DeserializeRequest) -> tuple[Aggregate, ...]:
         """Decode and validate a document produced by `serialize`.
 
         Args:
-            data: Encoded text or bytes.
+            request: The encoded document as text or bytes.
 
         Returns:
             The validated aggregates.
 
         Raises:
-            SerializationError: If ``data`` is not a valid document.
+            TypeError: If ``request`` is not a `DeserializeRequest`.
+            SerializationError: If the document is not valid for the codec.
         """
-        return await self._codec.decode(data)
+        _check_type(request, DeserializeRequest, "request")
+        return await self._codec.decode(request.data)
 
 
 class _IndexedResults:

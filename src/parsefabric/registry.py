@@ -9,8 +9,10 @@ from dataclasses import dataclass
 from importlib.metadata import entry_points
 from typing import TYPE_CHECKING, override
 
+from parsefabric._validation import validated_identifier
 from parsefabric.errors import DuplicateParserError, RegistryError
 from parsefabric.parser import Parser
+from parsefabric.parser.base import validated_identity
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -45,6 +47,10 @@ class ParserMetadata:
     parser_type: str
     capabilities: ParserCapabilities
 
+    def __post_init__(self) -> None:
+        validated_identity(self.name, self.version)
+        validated_identifier("parser_type", self.parser_type)
+
 
 class ParserRegistry(ABC):
     """Name-to-parser registry whose lifetime its owner controls.
@@ -68,6 +74,7 @@ class ParserRegistry(ABC):
 
         Raises:
             TypeError: If an item is not a `Parser`.
+            ValueError: If a parser name or version is invalid.
             DuplicateParserError: If two parsers share a name, or a name is
                 taken and ``replace`` is false.
         """
@@ -83,6 +90,7 @@ class ParserRegistry(ABC):
             The removed parser.
 
         Raises:
+            ValueError: If ``name`` is not a valid identifier.
             RegistryError: If no parser has that name.
         """
 
@@ -97,6 +105,7 @@ class ParserRegistry(ABC):
             The registered parser.
 
         Raises:
+            ValueError: If ``name`` is not a valid identifier.
             RegistryError: If no parser has that name.
         """
 
@@ -191,7 +200,7 @@ class InMemoryParserRegistry(ParserRegistry):
         selected = tuple(parsers)
         if any(not isinstance(parser, Parser) for parser in selected):
             raise TypeError("only Parser instances can be registered")
-        names = [parser.name for parser in selected]
+        names = [validated_identity(parser.name, parser.version)[0] for parser in selected]
         repeated = {name for name in names if names.count(name) > 1}
         with self._lock:
             conflicts = sorted(
@@ -199,10 +208,11 @@ class InMemoryParserRegistry(ParserRegistry):
             )
             if conflicts:
                 raise DuplicateParserError(f"parsers already registered or duplicated: {conflicts}")
-            self._parsers.update((parser.name, parser) for parser in selected)
+            self._parsers.update(zip(names, selected, strict=True))
 
     @override
     async def unregister(self, name: str) -> Parser[Aggregate]:
+        validated_identifier("parser name", name)
         with self._lock:
             try:
                 return self._parsers.pop(name)
@@ -211,6 +221,7 @@ class InMemoryParserRegistry(ParserRegistry):
 
     @override
     async def get(self, name: str) -> Parser[Aggregate]:
+        validated_identifier("parser name", name)
         with self._lock:
             try:
                 return self._parsers[name]

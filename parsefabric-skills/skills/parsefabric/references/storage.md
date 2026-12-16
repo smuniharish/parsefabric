@@ -13,8 +13,8 @@ context = ParseContext(source_id="checkout.log")
 result = await engine.parse(ParseRequest(parser=parser, source=source, context=context))
 
 aggregates = await engine.aggregate(AggregateRequest(parser=parser, events=result.events))
-stored = await engine.serialize(aggregates)  # str; indent=2 to read
-loaded = await engine.deserialize(stored)  # strict validation
+stored = await engine.serialize(SerializeRequest(aggregates, indent=2))
+loaded = await engine.deserialize(DeserializeRequest(stored))
 events = await engine.materialize(
     MaterializeRequest(parser=parser, source=source, aggregates=loaded, context=context)
 )
@@ -25,10 +25,11 @@ assert events == result.events
 - `merge_aggregates(MergeRequest(parser=parser, aggregates=partials))` combines aggregates of **different**
   documents. Aggregates of the same source, event type and parser raise
   `CapabilityError`: a checksummed document cannot be split and merged.
-- `serialize` uses the engine's `AggregateCodec`; the default `EvidenceCodec`
+- Import `SerializeRequest` and `DeserializeRequest` from `parsefabric`.
+  `serialize` uses the engine's `AggregateCodec`; the default `EvidenceCodec`
   writes the versioned `parsefabric.aggregates/1` JSON format. Pass
   `ParseEngine(codec=...)` to use another codec.
-- `deserialize` rejects unknown or missing fields, duplicate keys, non-finite
+- The default codec rejects unknown or missing fields, duplicate keys, non-finite
   numbers, inconsistent counts and invalid UTF-8 with `SerializationError`.
 - `materialize` parses again, aggregates again, and requires an exact match,
   checksums included. A mismatch raises `IntegrityError`; the events are

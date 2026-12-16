@@ -31,7 +31,7 @@ print(summary.text, summary.calls)
 | Option | Default |
 | --- | --- |
 | `max_aggregates` | 10 per model call, at least 2 |
-| `max_concurrency` | `None`: all batches in parallel |
+| `max_concurrency` | `None`: at most two batches at once. Set a positive integer to override. |
 | `max_revisions` | 2 |
 | `timeout` | `None`: seconds per model call |
 
